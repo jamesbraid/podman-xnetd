@@ -4,7 +4,7 @@ Attaches rootless podman containers to rootful netavark bridges (dual-stack, IPv
 
 **License:** Apache-2.0  
 **Copyright:** © 2026 James Braid  
-**Language:** Go 1.24+  
+**Language:** Go 1.27+  
 **Build:** Static (`CGO_ENABLED=0`), no build tags, `-trimpath`
 
 ## What It Does

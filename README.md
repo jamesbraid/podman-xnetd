@@ -112,9 +112,10 @@ hooks_dir = ["/etc/containers/oci/hooks.d"]
 - **podman** (v4.0+): Container runtime
 - **netavark** (v1.0+): Network driver with bridge support
 - **aardvark-dns** (v1.0+): Embedded DNS
+- The OCI hook uses `/usr/bin/nsenter` and `/usr/bin/tee`.
 - **xnetd**: This daemon
 
-All components must run on the rootful host. xnetd itself typically runs under a dedicated user (e.g., `_xnetd`) with CAP_NET_ADMIN and CAP_NET_RAW.
+The supplied system service runs xnetd as root on the bridge host. Run each workload with rootless Podman under its own service account.
 
 ## Usage
 

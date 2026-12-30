@@ -26,8 +26,8 @@ func writeResolvConf(pid int, rootfs, data string) error {
 	if !os.SameFile(current, target) {
 		args = append(args, "--user="+ns+"user")
 	}
-	args = append(args, "--mount="+ns+"mnt", "sh", "-c", `cat > "$1"`, "oci-hook", filepath.Join(rootfs, "etc", "resolv.conf"))
-	cmd := exec.Command("nsenter", args...)
+	args = append(args, "--mount="+ns+"mnt", "/usr/bin/tee", filepath.Join(rootfs, "etc", "resolv.conf"))
+	cmd := exec.Command("/usr/bin/nsenter", args...)
 	cmd.Stdin = strings.NewReader(data)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("write resolv.conf: %w: %s", err, out)

@@ -90,6 +90,9 @@ log "integration: starting app-auto (no static IPs — auto-IPAM)"
 run_media "podman start app-auto 2>&1" | grep -v "level=warning" || true
 wait_for_eth0 app-auto
 wait_for_eth0_v6 app-auto
+RESOLVERS=$(as_media "podman exec app-auto cat /etc/resolv.conf")
+grep -Fx "nameserver 10.89.10.1" <<<"$RESOLVERS"
+grep -Fx "nameserver fd00:10:89:10::1" <<<"$RESOLVERS"
 
 # Extract auto-assigned addresses
 AUTO_V4_FULL=$(as_media "podman exec app-auto ip -4 addr show eth0 2>&1" || true)

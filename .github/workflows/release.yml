@@ -3,6 +3,7 @@ on: { push: { tags: ['v*'] } }
 permissions: { contents: write }
 jobs:
   goreleaser:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -10,5 +11,5 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
       - uses: goreleaser/goreleaser-action@v6
-        with: { version: '~> v2', args: release --clean }
+        with: { version: '~> v2', args: 'release --clean --release-notes=releases/${{ github.ref_name }}.md' }
         env: { GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }

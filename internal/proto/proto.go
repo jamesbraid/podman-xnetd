@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +24,10 @@ type Request struct {
 	StaticIPs     map[string][]string `json:"static_ips,omitempty"`
 	Pid           int                 `json:"pid,omitempty"`
 	RootfsPath    string              `json:"rootfs_path,omitempty"`
+}
+
+func ValidContainerID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\x00")
 }
 
 type Response struct {

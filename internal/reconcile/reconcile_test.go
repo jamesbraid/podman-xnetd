@@ -3,40 +3,51 @@ package reconcile
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jamesbraid/podman-xnetd/internal/proto"
+	"golang.org/x/sys/unix"
 )
 
-func TestNetnsIsDeadForNonMountpoint(t *testing.T) {
+func TestPinMounted(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "netns", "abc")
-	os.MkdirAll(filepath.Dir(path), 0o755)
-	os.WriteFile(path, nil, 0o644)
-	if !netnsIsDead(path) {
-		t.Fatal("non-mountpoint pin must be dead")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if !netnsIsDead(filepath.Join(dir, "netns", "gone")) {
-		t.Fatal("missing path must be dead")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-}
+	for _, cid := range []string{"abc", "missing"} {
+		if mounted, err := pinMounted(dir, cid); mounted || err != nil {
+			t.Fatalf("pin %s mounted=%v, err=%v", cid, mounted, err)
+		}
+	}
 
-func TestDeadNetnsLists(t *testing.T) {
-	dir := t.TempDir()
-	nd := filepath.Join(dir, "netns")
-	os.MkdirAll(nd, 0o755)
-	os.WriteFile(filepath.Join(nd, "c1"), nil, 0o644)
-	os.WriteFile(filepath.Join(nd, "c2"), nil, 0o644)
-	got, err := deadNetns(dir)
-	if err != nil || len(got) != 2 {
-		t.Fatalf("got %v err %v", got, err)
+	legacy := "legacy"
+	if err := os.Symlink("/proc/self/ns/net", filepath.Join(dir, "netns", legacy)); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestDeadNetnsMissingDir(t *testing.T) {
-	got, err := deadNetns(t.TempDir())
-	if err != nil || len(got) != 0 {
-		t.Fatalf("got %v err %v", got, err)
+	if err := WriteAttachCfg(dir, legacy, AttachCfg{Networks: []string{"bridge"}}); err != nil {
+		t.Fatal(err)
+	}
+	a := cleanupBackend{
+		detach: func(proto.Request) error {
+			t.Fatal("startup detached a legacy namespace")
+			return nil
+		},
+		unpin: func(cid string) error {
+			if cid == legacy {
+				t.Fatal("startup unpinned a legacy namespace")
+			}
+			return nil
+		},
+	}
+	if err := Reconcile(a, dir); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -84,12 +95,16 @@ func TestRemoveAttachCfg(t *testing.T) {
 	if err := WriteAttachCfg(dir, "c1", AttachCfg{Networks: []string{"net0"}}); err != nil {
 		t.Fatalf("WriteAttachCfg: %v", err)
 	}
-	RemoveAttachCfg(dir, "c1")
+	if err := RemoveAttachCfg(dir, "c1"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(cfgPath(dir, "c1")); !os.IsNotExist(err) {
 		t.Fatal("expected file to be removed")
 	}
 	// removing non-existent is a no-op
-	RemoveAttachCfg(dir, "no-such")
+	if err := RemoveAttachCfg(dir, "no-such"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestWriteAttachCfgRoundtrip(t *testing.T) {
@@ -108,5 +123,135 @@ func TestWriteAttachCfgRoundtrip(t *testing.T) {
 	}
 	if len(got.Networks) != 1 || got.Networks[0] != "mynet" {
 		t.Fatalf("unexpected: %v", got)
+	}
+}
+
+type cleanupBackend struct {
+	detach func(proto.Request) error
+	unpin  func(string) error
+}
+
+func (a cleanupBackend) Detach(req proto.Request) error { return a.detach(req) }
+func (a cleanupBackend) UnpinNetns(cid string) error    { return a.unpin(cid) }
+
+func TestReconcileProcessIdentity(t *testing.T) {
+	dir := t.TempDir()
+	fd, err := unix.Open("/proc/self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	live, err := IdentifyProcess(os.Getpid(), fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusedPID := live
+	reusedPID.StartTime++
+	oldBoot := live
+	oldBoot.BootID = "previous boot"
+	for cid, process := range map[string]Process{"live": live, "old-pid": reusedPID, "old-boot": oldBoot} {
+		if err := WriteAttachCfg(dir, cid, AttachCfg{
+			Networks: []string{"bridge"}, Phase: Attached, Process: &process,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := make(map[string]bool)
+	a := cleanupBackend{
+		detach: func(req proto.Request) error {
+			removed[req.ContainerID] = true
+			return nil
+		},
+		unpin: func(string) error { return nil },
+	}
+	if err := Reconcile(a, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := Poststop(a, dir, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if removed["live"] || !removed["old-pid"] || !removed["old-boot"] {
+		t.Fatalf("detached %v", removed)
+	}
+}
+
+func TestCleanupRetries(t *testing.T) {
+	for _, releasedFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before lease release", true: "after lease release"}[releasedFirst], func(t *testing.T) {
+			dir := t.TempDir()
+			cid := "container"
+			cfg := AttachCfg{
+				Phase: SettingUp, Networks: []string{"bridge"},
+				StaticIPs: map[string][]string{"bridge": {"10.0.0.5"}},
+			}
+			if err := WriteAttachCfg(dir, cid, cfg); err != nil {
+				t.Fatal(err)
+			}
+			var pinRemoved bool
+			allocated := true
+			failDetach := true
+			leaseRequired := true
+			failUnpin := true
+			var detachCalls, unpinCalls int
+			a := cleanupBackend{
+				detach: func(req proto.Request) error {
+					detachCalls++
+					if req.ContainerID != cid || len(req.Networks) != 1 || req.Networks[0] != "bridge" {
+						t.Fatalf("detach options: %+v", req)
+					}
+					if len(req.StaticIPs) > 0 {
+						t.Fatalf("retry could release a reassigned IP: %v", req.StaticIPs)
+					}
+					if !allocated && leaseRequired {
+						return errors.New("backend requires an assigned IP")
+					}
+					if !failDetach || releasedFirst {
+						allocated = false
+					}
+					if failDetach {
+						return errors.New("backend teardown failed")
+					}
+					return nil
+				},
+				unpin: func(string) error {
+					unpinCalls++
+					if failUnpin {
+						return errors.New("unpin failed")
+					}
+					pinRemoved = true
+					return nil
+				},
+			}
+			if err := Cleanup(a, dir, cid); err == nil || unpinCalls != 0 || allocated == releasedFirst {
+				t.Fatalf("first cleanup: err=%v unpin calls=%d allocated=%v", err, unpinCalls, allocated)
+			}
+			if got, ok, err := ReadAttachCfg(dir, cid); err != nil || !ok || got.Phase != Detaching {
+				t.Fatalf("first cleanup lost intent: %+v found=%v err=%v", got, ok, err)
+			}
+			failDetach = false
+			if releasedFirst {
+				if err := Reconcile(a, dir); err == nil || unpinCalls != 0 {
+					t.Fatalf("retry with no lease: err=%v unpin calls=%d", err, unpinCalls)
+				}
+				if got, ok, err := ReadAttachCfg(dir, cid); err != nil || !ok || got.Phase != Detaching {
+					t.Fatalf("ambiguous retry lost intent: %+v found=%v err=%v", got, ok, err)
+				}
+				leaseRequired = false
+			}
+			if err := Reconcile(a, dir); err == nil || allocated || unpinCalls != 1 {
+				t.Fatalf("retry: err=%v detach calls=%d allocated=%v unpin calls=%d", err, detachCalls, allocated, unpinCalls)
+			}
+			if got, ok, err := ReadAttachCfg(dir, cid); err != nil || !ok || got.Phase != Detached {
+				t.Fatalf("unpin failure lost detach progress: %+v found=%v err=%v", got, ok, err)
+			}
+			failUnpin = false
+			before := detachCalls
+			if err := Reconcile(a, dir); err != nil || detachCalls != before || !pinRemoved {
+				t.Fatalf("retry after unpin failure: err=%v detach calls=%d pin removed=%v", err, detachCalls, pinRemoved)
+			}
+			if _, ok, err := ReadAttachCfg(dir, cid); err != nil || ok {
+				t.Fatalf("retry left attach record: ok=%v err=%v", ok, err)
+			}
+		})
 	}
 }

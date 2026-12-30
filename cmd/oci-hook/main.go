@@ -98,7 +98,12 @@ func doCreateRuntime(st ociState, socket string) int {
 }
 
 func doPoststop(st ociState, socket string) {
-	_, _ = roundTrip(socket, proto.Request{Action: "detach", ContainerID: st.ID}, -1)
+	resp, err := roundTrip(socket, proto.Request{Action: "detach", ContainerID: st.ID}, -1)
+	if err != nil {
+		logErr("cid=%s poststop request: %v", st.ID, err)
+	} else if !resp.OK {
+		logErr("cid=%s detach failed: %s", st.ID, resp.Error)
+	}
 }
 
 func roundTrip(socket string, req proto.Request, fd int) (proto.Response, error) {

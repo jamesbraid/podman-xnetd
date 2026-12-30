@@ -1,63 +1,84 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package reconcile reaps netns pins left by containers that exited while the
-// daemon was down.
+// Package reconcile reaps attachments left by containers that exited while
+// the daemon was down.
 package reconcile
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
-	"syscall"
+	"strings"
 
-	"github.com/jamesbraid/podman-xnetd/internal/attach"
 	"github.com/jamesbraid/podman-xnetd/internal/proto"
+	"golang.org/x/sys/unix"
 )
 
-// AttachCfg is the per-container state persisted at attach time so reconcile
-// can supply the correct network names to libnetwork Teardown and release the
-// IPAM lease for containers that died while the daemon was down.
+type Phase string
+
+const (
+	Pinning   Phase = "pinning"
+	SettingUp Phase = "setting-up"
+	Attached  Phase = "attached"
+	Detaching Phase = "detaching"
+	Detached  Phase = "detached"
+)
+
+// AttachCfg gives recovery the original interface order and container lifetime.
 type AttachCfg struct {
 	Networks  []string            `json:"networks"`
 	StaticIPs map[string][]string `json:"static_ips,omitempty"`
+	Name      string              `json:"name,omitempty"`
+	Process   *Process            `json:"process,omitempty"`
+	Phase     Phase               `json:"phase,omitempty"`
+}
+
+type backend interface {
+	Detach(proto.Request) error
+	UnpinNetns(string) error
 }
 
 func cfgPath(stateDir, cid string) string {
 	return filepath.Join(stateDir, "cfg", cid+".json")
 }
 
-// WriteAttachCfg persists the network config for cid to disk.
 func WriteAttachCfg(stateDir, cid string, cfg AttachCfg) error {
-	dir := filepath.Join(stateDir, "cfg")
+	path := cfgPath(stateDir, cid)
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("reconcile: mkdir cfg: %w", err)
+		return err
 	}
-	data, err := json.Marshal(cfg)
+	file, err := os.CreateTemp(dir, ".attach-*")
 	if err != nil {
-		return fmt.Errorf("reconcile: marshal cfg: %w", err)
+		return err
 	}
-	if err := os.WriteFile(cfgPath(stateDir, cid), data, 0o600); err != nil {
-		return fmt.Errorf("reconcile: write cfg: %w", err)
+	defer os.Remove(file.Name())
+	if err := json.NewEncoder(file).Encode(cfg); err != nil {
+		file.Close()
+		return err
 	}
-	return nil
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
-// RemoveAttachCfg removes the persisted config for cid; ignores missing files.
-func RemoveAttachCfg(stateDir, cid string) {
-	_ = os.Remove(cfgPath(stateDir, cid))
+func RemoveAttachCfg(stateDir, cid string) error {
+	err := os.Remove(cfgPath(stateDir, cid))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
-// ReadAttachCfg reads the persisted config for cid. Returns (cfg, true) on
-// success, ({}, false) if the file is missing, and an error on other failures.
 func ReadAttachCfg(stateDir, cid string) (AttachCfg, bool, error) {
 	data, err := os.ReadFile(cfgPath(stateDir, cid))
+	if errors.Is(err, os.ErrNotExist) {
+		return AttachCfg{}, false, nil
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return AttachCfg{}, false, nil
-		}
 		return AttachCfg{}, false, err
 	}
 	var cfg AttachCfg
@@ -67,71 +88,140 @@ func ReadAttachCfg(stateDir, cid string) (AttachCfg, bool, error) {
 	return cfg, true, nil
 }
 
-// netnsIsDead reports whether the pin at path is no longer a live bind mount:
-// a live pin crosses a filesystem boundary (different st_dev than its parent);
-// a matching device (or a missing path) means it is dead.
-func netnsIsDead(path string) bool {
-	fi, err := os.Stat(path)
+func pinMounted(stateDir, cid string) (bool, error) {
+	dir := filepath.Join(stateDir, "netns")
+	var pin, parent unix.Stat_t
+	err := unix.Stat(filepath.Join(dir, cid), &pin)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return true
+		return false, err
 	}
-	pfi, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return true
+	if err := unix.Stat(dir, &parent); err != nil {
+		return false, err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	pst, ok2 := pfi.Sys().(*syscall.Stat_t)
-	if !ok || !ok2 {
-		return true
-	}
-	return st.Dev == pst.Dev
+	return pin.Dev != parent.Dev, nil
 }
 
-func deadNetns(stateDir string) ([]string, error) {
-	nd := filepath.Join(stateDir, "netns")
-	entries, err := os.ReadDir(nd)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var dead []string
-	for _, e := range entries {
-		if netnsIsDead(filepath.Join(nd, e.Name())) {
-			dead = append(dead, e.Name())
-		}
-	}
-	return dead, nil
+// RecoverAttachment reports whether the container ID is free for a new attach.
+func RecoverAttachment(a backend, stateDir, cid string) (bool, error) {
+	return recoverAttachment(a, stateDir, cid, false)
 }
 
-// Reconcile detaches + unpins every container whose netns pin is dead.
-// It reads the persisted AttachCfg for each dead container so that
-// libnetwork Teardown can release the IPAM lease; if the file is missing it
-// logs and still unpins (best-effort).
-func Reconcile(a *attach.Attacher, stateDir string) error {
-	dead, err := deadNetns(stateDir)
+func Poststop(a backend, stateDir, cid string) error {
+	_, err := recoverAttachment(a, stateDir, cid, true)
+	return err
+}
+
+func recoverAttachment(a backend, stateDir, cid string, poststop bool) (bool, error) {
+	cfg, found, err := ReadAttachCfg(stateDir, cid)
+	if err != nil {
+		return false, err
+	}
+	switch cfg.Phase {
+	case "":
+		if !poststop {
+			mounted, err := pinMounted(stateDir, cid)
+			if err != nil || mounted {
+				return false, err
+			}
+		}
+	case Attached:
+		if cfg.Process == nil {
+			return false, errors.New("attached record has no process identity")
+		}
+		alive, err := cfg.Process.alive()
+		if alive || err != nil {
+			return false, err
+		}
+	case Pinning, SettingUp, Detaching, Detached:
+	default:
+		return false, fmt.Errorf("unknown attach phase %q", cfg.Phase)
+	}
+	err = cleanup(a, stateDir, cid, cfg, found)
+	return err == nil, err
+}
+
+// Cleanup rolls back an attach that could not finish.
+func Cleanup(a backend, stateDir, cid string) error {
+	cfg, found, err := ReadAttachCfg(stateDir, cid)
 	if err != nil {
 		return err
 	}
+	return cleanup(a, stateDir, cid, cfg, found)
+}
+
+func cleanup(a backend, stateDir, cid string, cfg AttachCfg, found bool) error {
+	switch {
+	case !found:
+		mounted, err := pinMounted(stateDir, cid)
+		if err != nil {
+			return err
+		}
+		if mounted {
+			return errors.New("pinned namespace has no attach record")
+		}
+	case cfg.Phase == Pinning || cfg.Phase == Detached:
+	case cfg.Phase == "" || cfg.Phase == SettingUp || cfg.Phase == Attached || cfg.Phase == Detaching:
+		if len(cfg.Networks) == 0 {
+			return errors.New("attach record has no networks")
+		}
+		if cfg.Phase != Detaching {
+			cfg.Phase = Detaching
+			if err := WriteAttachCfg(stateDir, cid, cfg); err != nil {
+				return err
+			}
+		}
+		// Libnetwork supplies the lease it owns. A requested IP may have been reused.
+		req := proto.Request{Action: "detach", ContainerID: cid, ContainerName: cfg.Name, Networks: cfg.Networks}
+		if err := a.Detach(req); err != nil {
+			return fmt.Errorf("detach: %w", err)
+		}
+		cfg.Phase = Detached
+		if err := WriteAttachCfg(stateDir, cid, cfg); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown attach phase %q", cfg.Phase)
+	}
+	if err := a.UnpinNetns(cid); err != nil {
+		return fmt.Errorf("unpin: %w", err)
+	}
+	return RemoveAttachCfg(stateDir, cid)
+}
+
+// Reconcile recovers incomplete setup and cleanup and reaps exited containers.
+func Reconcile(a backend, stateDir string) error {
+	containers := make(map[string]struct{})
+	for _, dir := range []string{"cfg", "netns"} {
+		entries, err := os.ReadDir(filepath.Join(stateDir, dir))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if dir == "cfg" {
+				if !strings.HasSuffix(entry.Name(), ".json") {
+					continue
+				}
+				containers[strings.TrimSuffix(entry.Name(), ".json")] = struct{}{}
+			} else {
+				containers[entry.Name()] = struct{}{}
+			}
+		}
+	}
 	var errs []error
-	for _, cid := range dead {
-		req := proto.Request{Action: "detach", ContainerID: cid}
-		if cfg, ok, rerr := ReadAttachCfg(stateDir, cid); rerr != nil {
-			log.Printf("reconcile: read cfg %s: %v (detaching without networks)", cid, rerr)
-		} else if ok {
-			req.Networks = cfg.Networks
-			req.StaticIPs = cfg.StaticIPs
-		} else {
-			log.Printf("reconcile: no cfg for %s; detaching without networks (IPAM may leak)", cid)
+	for cid := range containers {
+		if !proto.ValidContainerID(cid) {
+			errs = append(errs, fmt.Errorf("invalid container ID %q in state directory", cid))
+			continue
 		}
-		if derr := a.Detach(req); derr != nil {
-			errs = append(errs, fmt.Errorf("detach %s: %w", cid, derr))
+		if _, err := RecoverAttachment(a, stateDir, cid); err != nil {
+			errs = append(errs, fmt.Errorf("recover %s: %w", cid, err))
 		}
-		if uerr := a.UnpinNetns(cid); uerr != nil {
-			errs = append(errs, fmt.Errorf("unpin %s: %w", cid, uerr))
-		}
-		RemoveAttachCfg(stateDir, cid)
 	}
 	return errors.Join(errs...)
 }

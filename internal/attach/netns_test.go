@@ -17,8 +17,7 @@ func TestUnpinNetnsTempStateDir(t *testing.T) {
 	cfg := testCfg()
 	cfg.Runtime.StateDir = t.TempDir()
 	a := &Attacher{cfg: cfg}
-	// No pin present: UnpinNetns attempts unmount(ignored)+Remove(missing) -> error surfaced.
-	if err := a.UnpinNetns("nope"); err == nil {
-		t.Fatal("unpin of absent pin should return the remove error")
+	if err := a.UnpinNetns("nope"); err != nil {
+		t.Fatalf("unpin of absent pin: %v", err)
 	}
 }

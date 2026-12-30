@@ -3,13 +3,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 
@@ -43,8 +46,15 @@ func run(args []string, stdout io.Writer) int {
 	return serve(*cfgPath)
 }
 
+type attachmentBackend interface {
+	Attach(proto.Request) (map[string]types.StatusBlock, error)
+	PinNetns(int, string) (string, error)
+	Detach(proto.Request) error
+	UnpinNetns(string) error
+}
+
 type server struct {
-	att      *attach.Attacher
+	att      attachmentBackend
 	locks    *cidLocks
 	stateDir string
 	mu       sync.RWMutex
@@ -172,6 +182,9 @@ func (s *server) handleConn(conn *net.UnixConn) {
 }
 
 func (s *server) handleRequest(req proto.Request, fd int) proto.Response {
+	if !proto.ValidContainerID(req.ContainerID) {
+		return proto.Response{Error: "invalid container ID"}
+	}
 	lock := s.locks.get(req.ContainerID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -186,47 +199,74 @@ func (s *server) handleRequest(req proto.Request, fd int) proto.Response {
 }
 
 func (s *server) doAttach(req proto.Request, fd int) proto.Response {
-	netnsPath, err := s.att.PinNetns(fd, req.ContainerID)
+	process, err := reconcile.IdentifyProcess(req.Pid, fd)
 	if err != nil {
-		return proto.Response{OK: false, Error: "pin netns: " + err.Error()}
+		return proto.Response{Error: "identify process: " + err.Error()}
+	}
+	cid := req.ContainerID
+	free, err := reconcile.RecoverAttachment(s.att, s.stateDir, cid)
+	if err != nil {
+		return proto.Response{Error: "recover previous attach: " + err.Error()}
+	}
+	if !free {
+		cfg, _, err := reconcile.ReadAttachCfg(s.stateDir, cid)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		if cfg.Phase == reconcile.Attached && cfg.Process != nil && *cfg.Process == process &&
+			cfg.Name == req.ContainerName && slices.Equal(cfg.Networks, req.Networks) &&
+			maps.EqualFunc(cfg.StaticIPs, req.StaticIPs, slices.Equal[[]string]) {
+			return proto.Response{OK: true}
+		}
+		return proto.Response{Error: "container already has an attachment"}
+	}
+	cfg := reconcile.AttachCfg{
+		Networks:  req.Networks,
+		StaticIPs: req.StaticIPs,
+		Name:      req.ContainerName,
+		Process:   &process,
+		Phase:     reconcile.Pinning,
+	}
+	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
+		return proto.Response{Error: "persist attach intent: " + err.Error()}
+	}
+	rollback := func(err error) proto.Response {
+		cleanupErr := reconcile.Cleanup(s.att, s.stateDir, cid)
+		return proto.Response{Error: errors.Join(err, cleanupErr).Error()}
+	}
+	netnsPath, err := s.att.PinNetns(fd, cid)
+	if err != nil {
+		return rollback(fmt.Errorf("pin netns: %w", err))
+	}
+	cfg.Phase = reconcile.SettingUp
+	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
+		return rollback(fmt.Errorf("persist setup intent: %w", err))
 	}
 	status, err := s.att.Attach(req)
 	if err != nil {
-		_ = s.att.UnpinNetns(req.ContainerID)
-		return proto.Response{OK: false, Error: "attach: " + err.Error()}
+		// Libnetwork rolls back IPAM on a returned Setup error.
+		cfg.Phase = reconcile.Detached
+		attachErr := fmt.Errorf("attach: %w", err)
+		if writeErr := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); writeErr != nil {
+			return proto.Response{Error: errors.Join(attachErr, writeErr).Error()}
+		}
+		return rollback(attachErr)
 	}
-	if err := reconcile.WriteAttachCfg(s.stateDir, req.ContainerID, reconcile.AttachCfg{
-		Networks:  req.Networks,
-		StaticIPs: req.StaticIPs,
-	}); err != nil {
-		log.Printf("xnetd: persist cfg %s: %v", req.ContainerID, err)
+	cfg.Phase = reconcile.Attached
+	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
+		return rollback(fmt.Errorf("persist completed attach: %w", err))
 	}
 	if err := attach.WriteResolvConf(req, status); err != nil {
-		log.Printf("xnetd: resolv.conf %s: %v", req.ContainerID, err)
+		log.Printf("xnetd: resolv.conf %s: %v", cid, err)
 	}
 	announce(netnsPath, status)
 	return proto.Response{OK: true}
 }
 
 func (s *server) doDetach(req proto.Request) proto.Response {
-	// If the hook didn't supply network info (poststop only sends container_id),
-	// load the saved attach config so netavark can tear down correctly and the
-	// IPAM lease is freed.
-	if len(req.Networks) == 0 {
-		if cfg, ok, err := reconcile.ReadAttachCfg(s.stateDir, req.ContainerID); err != nil {
-			log.Printf("xnetd: read cfg %s: %v (detaching without networks)", req.ContainerID, err)
-		} else if ok {
-			req.Networks = cfg.Networks
-			req.StaticIPs = cfg.StaticIPs
-		}
+	if err := reconcile.Poststop(s.att, s.stateDir, req.ContainerID); err != nil {
+		return proto.Response{Error: err.Error()}
 	}
-	if err := s.att.Detach(req); err != nil {
-		return proto.Response{OK: false, Error: "detach: " + err.Error()}
-	}
-	if err := s.att.UnpinNetns(req.ContainerID); err != nil {
-		return proto.Response{OK: false, Error: "unpin: " + err.Error()}
-	}
-	reconcile.RemoveAttachCfg(s.stateDir, req.ContainerID)
 	return proto.Response{OK: true}
 }
 

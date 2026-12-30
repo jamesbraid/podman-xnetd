@@ -128,8 +128,23 @@ else
     fail "auto-ipam-ping-v6" "ping6 $AUTO_V6 failed"; RC=1
 fi
 
-run_media "podman stop app-auto 2>/dev/null" || true
-run_media "podman rm -f app-auto 2>/dev/null" || true
+# A bind pin outlives the container when the stop hook cannot reach xnetd.
+AUTO_ID=$(as_media "podman inspect --format '{{.ID}}' app-auto")
+AUTO_PIN="/run/xnetd/netns/$AUTO_ID"
+AUTO_CFG="/run/xnetd/cfg/$AUTO_ID.json"
+systemctl restart xnetd.service
+test -f "$AUTO_CFG"
+test -e "$AUTO_PIN"
+ping -c1 -W3 "$AUTO_V4"
+systemctl stop xnetd.socket xnetd.service
+run_media "podman stop app-auto"
+test -e "$AUTO_PIN"
+systemctl start xnetd.service
+test ! -e "$AUTO_PIN"
+test ! -e "$AUTO_CFG"
+podman run --rm --network rootful-dual --ip "$AUTO_V4" --ip6 "$AUTO_V6" docker.io/library/alpine:3.20 true
+log "PASS: recovered both addresses after missed poststop"
+run_media "podman rm app-auto"
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TEST 2 — STATIC DUAL-STACK: explicit v4 + v6 static IPs in one comma-separated

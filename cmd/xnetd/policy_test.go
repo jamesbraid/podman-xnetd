@@ -2,7 +2,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,5 +33,48 @@ func TestRejectedRequestsLeaveNoState(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("unexpected state %v err=%v", entries, err)
+	}
+}
+
+func TestReloadUsersDir(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := os.Getuid()
+	root := t.TempDir()
+	grantDir := filepath.Join(root, "grants")
+	configPath := filepath.Join(root, "config.toml")
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf("users_dir = %q\n", grantDir)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(grantDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	grant := filepath.Join(grantDir, me.Username+".toml")
+	if err := os.WriteFile(grant, []byte(`networks = ["blue"]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{}
+	s.reload(configPath)
+	if !s.allowedSet()[uid]["blue"] {
+		t.Fatal("grant missing after reload")
+	}
+	if err := os.Chmod(grantDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	s.reload(configPath)
+	if !s.allowedSet()[uid]["blue"] {
+		t.Fatal("failed reload replaced the active policy")
+	}
+	if err := os.Chmod(grantDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(grant); err != nil {
+		t.Fatal(err)
+	}
+	s.reload(configPath)
+	if _, ok := s.allowedSet()[uid]; ok {
+		t.Fatal("removed grant still active")
 	}
 }

@@ -69,6 +69,18 @@ For a fresh installation, run `sudo systemctl enable --now xnetd.socket`. For a 
 
 Rootless Podman mounts a private `/run` before launching Netavark. The supplied socket listens at `/var/lib/xnetd/sock`.
 
+### Optional per-account files
+
+Set `users_dir = "/etc/xnetd/users.d"` at the top of the main file, before any table. Put one account’s grants in each file. For example, `myuser.toml` can contain `networks = ["mynet"]`.
+
+Keep the directory and its parents under administrator control. Use root ownership, mode 0755 on the directory and 0644 or stricter on regular files. The loader ignores symlinks to grant files, group- or world-writable files, and files over 64 KiB.
+
+Write a temporary file with a different suffix and rename it into place. Run `systemctl try-reload-or-restart xnetd.service` and check the journal for the reload result. An idle service reads the files on first use.
+
+- A missing directory contributes no grants. A directory error rejects the load. A failed reload keeps the last working policy.
+- An invalid file or unknown account is skipped. If a UID occurs in both sources, it gets no new attachments, even if its file is invalid.
+- Revocation blocks new attachments after reload. It leaves existing connections up and lets the owner detach. Stop workloads before deleting an account or reusing its name or UID.
+
 ### 4. Configure Rootless Podman
 
 In `~/.config/containers/containers.conf` (or `/etc/containers/containers.conf`):

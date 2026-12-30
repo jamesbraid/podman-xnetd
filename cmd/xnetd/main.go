@@ -187,6 +187,7 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 		return proto.Response{Error: "invalid container ID"}
 	}
 	lock := s.locks.get(req.ContainerID)
+	defer s.locks.put(req.ContainerID, lock)
 	lock.Lock()
 	defer lock.Unlock()
 	allowed := s.allowedSet()

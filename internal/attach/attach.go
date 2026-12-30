@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"strings"
 
 	"go.podman.io/common/libnetwork/netavark"
 	"go.podman.io/common/libnetwork/types"
@@ -109,5 +110,15 @@ func (a *Attacher) Detach(req proto.Request) error {
 	if err != nil {
 		return err
 	}
-	return a.iface.Teardown(a.netnsPath(req.ContainerID), types.TeardownOptions{NetworkOptions: opts})
+	err = a.iface.Teardown(a.netnsPath(req.ContainerID), types.TeardownOptions{NetworkOptions: opts})
+	if err != nil && strings.HasPrefix(err.Error(), "IPAM error:") {
+		held, checkErr := a.HasLease(req)
+		if checkErr != nil {
+			return errors.Join(err, checkErr)
+		}
+		if !held {
+			return nil
+		}
+	}
+	return err
 }

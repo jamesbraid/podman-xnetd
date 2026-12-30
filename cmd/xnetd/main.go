@@ -47,6 +47,7 @@ func run(args []string, stdout io.Writer) int {
 }
 
 type attachmentBackend interface {
+	HasLease(proto.Request) (bool, error)
 	Attach(proto.Request) (map[string]types.StatusBlock, error)
 	PinNetns(int, string) (string, error)
 	Detach(proto.Request) error
@@ -244,9 +245,15 @@ func (s *server) doAttach(req proto.Request, fd int) proto.Response {
 	}
 	status, err := s.att.Attach(req)
 	if err != nil {
-		// Libnetwork rolls back IPAM on a returned Setup error.
-		cfg.Phase = reconcile.Detached
 		attachErr := fmt.Errorf("attach: %w", err)
+		held, checkErr := s.att.HasLease(req)
+		if checkErr != nil {
+			return proto.Response{Error: errors.Join(attachErr, checkErr).Error()}
+		}
+		if held {
+			return rollback(attachErr)
+		}
+		cfg.Phase = reconcile.Detached
 		if writeErr := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); writeErr != nil {
 			return proto.Response{Error: errors.Join(attachErr, writeErr).Error()}
 		}

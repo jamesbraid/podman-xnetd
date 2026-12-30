@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/coreos/go-systemd/v22 v22.7.0
 	github.com/pelletier/go-toml/v2 v2.4.3
+	go.etcd.io/bbolt v1.4.3
 	go.podman.io/common v0.67.1
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0
@@ -29,7 +30,6 @@ require (
 	github.com/opencontainers/runtime-spec v1.3.0 // indirect
 	github.com/opencontainers/selinux v1.14.1 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
-	go.etcd.io/bbolt v1.4.3 // indirect
 	go.podman.io/storage v1.63.0 // indirect
 	tags.cncf.io/container-device-interface v1.1.0 // indirect
 )

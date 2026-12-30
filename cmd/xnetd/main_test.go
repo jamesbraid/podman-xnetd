@@ -34,6 +34,7 @@ type setupBackend struct {
 	err   error
 }
 
+func (a setupBackend) HasLease(proto.Request) (bool, error) { return false, nil }
 func (a setupBackend) PinNetns(int, string) (string, error) { return "pin", nil }
 func (a setupBackend) UnpinNetns(string) error              { return nil }
 func (a setupBackend) Detach(proto.Request) error           { return errors.New("unexpected teardown") }

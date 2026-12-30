@@ -265,3 +265,21 @@ func TestCleanupRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedWrite(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteAttachCfg(dir, "app", AttachCfg{Phase: Pinning}); err != nil {
+		t.Fatal(err)
+	}
+	pending := cfgPath(dir, "app") + ".pending"
+	if err := os.WriteFile(pending, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := cleanupBackend{unpin: func(string) error { return nil }}
+	if err := Reconcile(a, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pending); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending file: %v", err)
+	}
+}

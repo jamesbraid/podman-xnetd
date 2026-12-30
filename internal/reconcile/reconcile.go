@@ -50,7 +50,7 @@ func WriteAttachCfg(stateDir, cid string, cfg AttachCfg) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".attach-*")
+	file, err := os.OpenFile(path+".pending", os.O_CREATE|os.O_TRUNC|os.O_WRONLY|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -204,6 +204,12 @@ func Reconcile(a backend, stateDir string) error {
 		}
 		for _, entry := range entries {
 			if dir == "cfg" {
+				if cid, ok := strings.CutSuffix(entry.Name(), ".json.pending"); ok && proto.ValidContainerID(cid) && entry.Type().IsRegular() {
+					if err := os.Remove(filepath.Join(stateDir, dir, entry.Name())); err != nil {
+						return err
+					}
+					continue
+				}
 				if !strings.HasSuffix(entry.Name(), ".json") {
 					continue
 				}

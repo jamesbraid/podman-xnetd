@@ -1,7 +1,5 @@
 version: 2
 project_name: xnetd
-before:
-  hooks: [go mod tidy]
 builds:
   - id: xnetd
     main: ./cmd/xnetd

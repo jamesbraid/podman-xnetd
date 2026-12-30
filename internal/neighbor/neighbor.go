@@ -25,17 +25,23 @@ const (
 
 func buildGratuitousARP(ip net.IP, mac net.HardwareAddr) []byte {
 	v4 := ip.To4()
-	p := make([]byte, 28)
+	// AF_PACKET/SOCK_RAW requires the link-layer header.
+	frame := make([]byte, 14+28)
+	copy(frame[:6], []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	copy(frame[6:12], mac)
+	binary.BigEndian.PutUint16(frame[12:14], unix.ETH_P_ARP)
+
+	p := frame[14:]
 	binary.BigEndian.PutUint16(p[0:2], 1)      // htype Ethernet
 	binary.BigEndian.PutUint16(p[2:4], 0x0800) // ptype IPv4
-	p[4] = 6                                    // hlen
-	p[5] = 4                                    // plen
-	binary.BigEndian.PutUint16(p[6:8], 1)       // op request
+	p[4] = 6                                   // hlen
+	p[5] = 4                                   // plen
+	binary.BigEndian.PutUint16(p[6:8], 1)      // op request
 	copy(p[8:14], mac)
 	copy(p[14:18], v4)
-	copy(p[18:24], []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	copy(p[18:24], frame[:6])
 	copy(p[24:28], v4)
-	return p
+	return frame
 }
 
 func buildUnsolicitedNA(ip net.IP, mac net.HardwareAddr) []byte {
@@ -114,8 +120,7 @@ func sendARP(iface string, pkt []byte) error {
 		return fmt.Errorf("neighbor: AF_PACKET: %w", err)
 	}
 	defer unix.Close(fd)
-	addr := &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ARP), Ifindex: ifi.Index, Halen: 6}
-	copy(addr.Addr[:6], []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+	addr := &unix.SockaddrLinklayer{Protocol: htons(unix.ETH_P_ARP), Ifindex: ifi.Index}
 	for i := 0; i < 2; i++ {
 		if err := unix.Sendto(fd, pkt, 0, addr); err != nil {
 			return fmt.Errorf("neighbor: send ARP: %w", err)

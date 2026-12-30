@@ -13,7 +13,7 @@ func TestAnnounceEmptyNoop(t *testing.T) {
 }
 func TestBuildFor(t *testing.T) {
 	mac, _ := net.ParseMAC("02:42:0a:00:00:05")
-	if p, v6 := buildFor(net.ParseIP("10.0.0.5"), mac); v6 || len(p) != 28 {
+	if p, v6 := buildFor(net.ParseIP("10.0.0.5"), mac); v6 || len(p) != 42 {
 		t.Fatalf("v4 wrong: v6=%v len=%d", v6, len(p))
 	}
 	if p, v6 := buildFor(net.ParseIP("fd00::5"), mac); !v6 || len(p) != 32 {

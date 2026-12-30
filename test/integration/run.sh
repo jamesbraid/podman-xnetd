@@ -233,16 +233,13 @@ fi
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TEST 3 — RESTART SURVIVAL (BOTH IP FAMILIES)
-#   Verifies that after podman restart:
-#   - v4 static IP survives and gARP (neighbor.Announce ARP) refreshes the host
-#     ARP cache so rootful→rootless v4 ping works immediately.
-#   - v6 static IP survives and the unsolicited NA (neighbor.Announce NA) refreshes
-#     the host IPv6 neighbor cache so rootful→rootless v6 ping works immediately.
-#   This is the UNIQUE code path that only exists for v6 via buildUnsolicitedNA +
-#   sendNA in internal/neighbor/neighbor.go.
 # ══════════════════════════════════════════════════════════════════════════════
 log "integration: === RESTART SURVIVAL TEST (v4 + v6) ==="
-run_media "podman restart app-static 2>&1" | grep -v warning || true
+# Restart may reuse the same MAC, so seed both caches with a different address.
+STALE_MAC=02:00:00:00:00:01
+ip -4 neigh replace 10.89.10.50 lladdr "$STALE_MAC" nud stale dev "$BRIDGE"
+ip -6 neigh replace fd00:10:89:10::50 lladdr "$STALE_MAC" nud stale dev "$BRIDGE"
+run_media "podman restart app-static"
 wait_for_eth0 app-static
 wait_for_eth0_v6 app-static
 
@@ -264,27 +261,36 @@ else
     fail "post-restart-v6" "fd00:10:89:10::50 not on eth0 after restart"; RC=1
 fi
 
-# Diagnostics: show neighbor + route state before pinging
-log "integration: v4 neigh=$(ip neigh show 10.89.10.50 2>/dev/null || echo EMPTY)"
-log "integration: v6 neigh=$(ip -6 neigh show fd00:10:89:10::50 2>/dev/null || echo EMPTY)"
+# Check both caches before ping can trigger neighbor discovery.
+POST_MAC=$(as_media "podman exec app-static ip link show eth0" | awk '$1 == "link/ether" {print $2}')
+if [[ -z "$POST_MAC" || "$POST_MAC" == "$STALE_MAC" ]]; then
+    fail "post-restart-mac" "expected eth0 MAC distinct from $STALE_MAC, got: $POST_MAC"
+    exit 1
+fi
+NEIGH_V4=$(ip -4 neigh show to 10.89.10.50 dev "$BRIDGE")
+NEIGH_V6=$(ip -6 neigh show to fd00:10:89:10::50 dev "$BRIDGE")
+if [[ "$NEIGH_V4" == *" lladdr $POST_MAC "* ]]; then
+    log "PASS: post-restart-v4-neighbor"
+else
+    fail "post-restart-v4-neighbor" "expected $POST_MAC on $BRIDGE, got: $NEIGH_V4"; RC=1
+fi
+if [[ "$NEIGH_V6" == *" lladdr $POST_MAC "* ]]; then
+    log "PASS: post-restart-v6-neighbor"
+else
+    fail "post-restart-v6-neighbor" "expected $POST_MAC on $BRIDGE, got: $NEIGH_V6"; RC=1
+fi
 log "integration: route4=$(ip route show 10.89.10.0/24 2>/dev/null || echo EMPTY)"
 log "integration: route6=$(ip -6 route show fd00:10:89:10::/64 2>/dev/null || echo EMPTY)"
 log "integration: bridge=$(ip link show type bridge 2>/dev/null | head -3 || echo NONE)"
 
-# v4 post-restart ping (gARP path — neighbor.Announce sends gratuitous ARP)
-# Flush stale ARP entry to force fresh resolution and prove gARP worked.
-ip neigh del 10.89.10.50 dev "$BRIDGE" 2>/dev/null || true
-log "integration: rootful->rootless v4 ping after restart (gARP path)"
+log "integration: rootful->rootless v4 ping after restart"
 if ping -c4 10.89.10.50; then
     log "PASS: post-restart-v4-ping"
 else
     fail "post-restart-v4-ping" "ping 10.89.10.50 failed after restart"; RC=1
 fi
 
-# v6 post-restart ping (unsolicited NA path — neighbor.Announce sends NDP NA)
-# Flush stale neighbor entry to force fresh resolution and prove NA worked.
-ip -6 neigh del fd00:10:89:10::50 dev "$BRIDGE" 2>/dev/null || true
-log "integration: rootful->rootless v6 ping after restart (unsolicited-NA path)"
+log "integration: rootful->rootless v6 ping after restart"
 if ping -6 -c4 fd00:10:89:10::50; then
     log "PASS: post-restart-v6-ping"
 else

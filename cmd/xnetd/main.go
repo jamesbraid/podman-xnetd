@@ -225,6 +225,12 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 		if !found {
 			return proto.Response{Error: "unknown attachment"}
 		}
+		if cfg.OwnerUID == nil {
+			cfg.OwnerUID = &uid
+			if err := reconcile.WriteAttachCfg(s.stateDir, req.ContainerID, cfg); err != nil {
+				return proto.Response{Error: "persist legacy owner: " + err.Error()}
+			}
+		}
 		return s.doDetach(req)
 	default:
 		return proto.Response{Error: "unknown action"}
@@ -332,7 +338,7 @@ func (s *server) owns(uid int, req proto.Request, cfg reconcile.AttachCfg, allow
 		return uid == *cfg.OwnerUID
 	}
 	// A legacy record has no UID. Its pin still identifies the account.
-	if req.Action != "detach" || cfg.Phase != "" || !allowed.Permits(uid, cfg.Networks) {
+	if req.Action != "detach" || !allowed.Permits(uid, cfg.Networks) {
 		return false
 	}
 	path := filepath.Join(s.stateDir, "netns", req.ContainerID)

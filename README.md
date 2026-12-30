@@ -94,7 +94,7 @@ state_dir = "/run/xnetd"
 socket = "/run/xnetd/sock"
 ```
 
-Run `sudo systemctl enable --now xnetd.socket` after installing the configuration.
+Run `sudo systemctl enable --now xnetd.socket` after installing the configuration. On upgrade, restart the running daemon with `sudo systemctl restart xnetd.service` before starting new containers.
 
 ### 5. Configure Rootless Podman
 

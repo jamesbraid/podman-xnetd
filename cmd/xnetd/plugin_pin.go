@@ -161,7 +161,7 @@ func (b *pluginBroker) recoverOne(path, id string) error {
 	switch record.Phase {
 	case reconcile.Pinning, reconcile.Detached:
 		return b.remove(path)
-	case reconcile.Attached, reconcile.SettingUp, reconcile.Detaching:
+	case reconcile.Attached:
 		marker, err := b.namespaces.marker(record.OwnerUID, record.MarkerName)
 		if err == nil && marker == record.Marker {
 			return nil
@@ -169,6 +169,8 @@ func (b *pluginBroker) recoverOne(path, id string) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		fallthrough
+	case reconcile.SettingUp, reconcile.Detaching:
 		for network := range record.Options.Networks {
 			return b.cleanup(path, network, *record)
 		}

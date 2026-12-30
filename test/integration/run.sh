@@ -237,6 +237,11 @@ as_media "podman network create --driver netavark-xnetd --opt rootful_network=ro
 as_media "podman run -d --network shared --name native docker.io/library/alpine:3.20 sleep infinity"
 as_media "podman inspect native" | jq -e '.[0].NetworkSettings.Networks.shared |
     (.IPAddress | startswith("10.89.10.")) and (.GlobalIPv6Address | startswith("fd00:10:89:10:"))'
+as_media "podman network create --driver netavark-xnetd --opt rootful_network=rootful-b secondary"
+as_media "podman network connect secondary native"
+as_media "podman exec native ip -4 addr show eth1" | grep -F "inet 10.89.20."
+as_media "podman network disconnect secondary native"
+as_media "podman network rm secondary"
 as_media "podman exec native ping -c2 -W3 peer"
 podman exec peer ping -c2 -W3 native
 as_media "podman rm -ft 0 native"

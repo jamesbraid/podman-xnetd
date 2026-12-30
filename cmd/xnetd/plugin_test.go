@@ -22,6 +22,8 @@ import (
 )
 
 type pluginTestBackend struct {
+	gone        bool
+	replaced    bool
 	status      types.StatusBlock
 	events      []string
 	leases      map[string]string
@@ -34,6 +36,12 @@ func (b *pluginTestBackend) HasLease(req proto.Request) (bool, error) {
 }
 
 func (b *pluginTestBackend) NetworkInspect(name string) (types.Network, error) {
+	if b.gone {
+		return types.Network{}, types.ErrNoSuchNetwork
+	}
+	if b.replaced {
+		return types.Network{Name: name, ID: "new", Driver: types.BridgeNetworkDriver}, nil
+	}
 	return types.Network{Name: name, ID: name + "-bridge", Driver: types.BridgeNetworkDriver}, nil
 }
 
@@ -351,12 +359,45 @@ func TestPluginRecovery(t *testing.T) {
 		t.Fatalf("another account touched the lease: %+v", out)
 	}
 	backend.teardownErr = nil
+	if err := broker.recover(); err != nil || len(backend.leases) != 0 {
+		t.Fatalf("failed teardown still pending with live marker: %v", err)
+	}
+	for _, phase := range []reconcile.Phase{reconcile.SettingUp, reconcile.Attached} {
+		if err := namespaces.pin(path+".ns", fd); err != nil {
+			t.Fatal(err)
+		}
+		backend.leases["bad"] = id
+		record.Phase = phase
+		if phase == reconcile.Attached {
+			record.Status = &types.StatusBlock{}
+		}
+		if err := writePluginAttachment(path, *record); err != nil {
+			t.Fatal(err)
+		}
+		if phase == reconcile.SettingUp {
+			if err := broker.recover(); err != nil || len(backend.leases) != 0 {
+				t.Fatalf("interrupted setup still pending: %v", err)
+			}
+		}
+	}
 	if err := broker.recover(); err != nil || backend.leases["bad"] != id {
 		t.Fatalf("recovery touched a live marker: %v", err)
 	}
 	namespaces.markerGone = true
 	if err := broker.recover(); err != nil || len(backend.leases) != 0 {
 		t.Fatalf("recovery retained missed teardown: %v", err)
+	}
+	for _, gone := range []bool{true, false} {
+		backend.gone, backend.replaced = gone, !gone
+		if err := namespaces.pin(path+".ns", fd); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePluginAttachment(path, *record); err != nil {
+			t.Fatal(err)
+		}
+		if err := broker.recover(); err != nil {
+			t.Fatalf("removed bridge: %v", err)
+		}
 	}
 	if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 0 {
 		t.Fatalf("recovery retained state: %v, %v", entries, err)

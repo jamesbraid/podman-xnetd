@@ -216,13 +216,15 @@ func (b *pluginBroker) setup(path, network string, fd int, record pluginAttachme
 	return proto.Response{OK: true, Status: &result}, nil
 }
 
+var errBridgeChanged = errors.New("rootful bridge changed")
+
 func (b *pluginBroker) checkBridge(name, id string) error {
 	bridge, err := b.backend.NetworkInspect(name)
 	if err != nil {
 		return err
 	}
 	if bridge.Name != name || bridge.Driver != types.BridgeNetworkDriver || bridge.ID != id {
-		return fmt.Errorf("rootful bridge %q has changed", name)
+		return fmt.Errorf("%w: %q", errBridgeChanged, name)
 	}
 	return nil
 }
@@ -236,6 +238,13 @@ func (b *pluginBroker) cleanup(path, network string, record pluginAttachment) er
 		return fmt.Errorf("unknown plugin attachment phase %q", record.Phase)
 	}
 	if err := b.checkBridge(network, record.NetworkID); err != nil {
+		if errors.Is(err, types.ErrNoSuchNetwork) || errors.Is(err, errBridgeChanged) {
+			held, checkErr := b.backend.HasLease(proto.Request{ContainerID: record.Options.ContainerID, Networks: []string{network}})
+			if held || checkErr != nil {
+				return errors.Join(err, checkErr)
+			}
+			return b.finish(path, record)
+		}
 		return err
 	}
 	pin := path + ".ns"

@@ -32,13 +32,17 @@ func processStart(fd int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	stat := string(data)
+	return parseStartTime(string(data))
+}
+
+func parseStartTime(stat string) (uint64, error) {
 	end := strings.LastIndexByte(stat, ')')
 	fields := strings.Fields(stat[end+1:])
 	if end == -1 || len(fields) < 20 {
 		return 0, errors.New("malformed process stat")
 	}
-	if fields[0] == "Z" || fields[0] == "X" {
+	// The thread-group leader can exit while other threads still use the network.
+	if (fields[0] == "Z" || fields[0] == "X") && fields[17] == "1" {
 		return 0, os.ErrNotExist
 	}
 	return strconv.ParseUint(fields[19], 10, 64)

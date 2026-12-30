@@ -134,6 +134,16 @@ type cleanupBackend struct {
 func (a cleanupBackend) Detach(req proto.Request) error { return a.detach(req) }
 func (a cleanupBackend) UnpinNetns(cid string) error    { return a.unpin(cid) }
 
+func TestExitedLeader(t *testing.T) {
+	const leader = "123 (init) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 "
+	if start, err := parseStartTime(leader + "2 0 12345"); err != nil || start != 12345 {
+		t.Fatalf("live threads: start=%d err=%v", start, err)
+	}
+	if _, err := parseStartTime(leader + "1 0 12345"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("last thread exited: %v", err)
+	}
+}
+
 func TestReconcileProcessIdentity(t *testing.T) {
 	dir := t.TempDir()
 	fd, err := unix.Open("/proc/self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)

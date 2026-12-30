@@ -20,6 +20,14 @@ func TestValidID(t *testing.T) {
 }
 
 func TestNamespaceType(t *testing.T) {
+	ordinary, err := os.CreateTemp(t.TempDir(), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ordinary.Close()
+	if _, err := NamespaceOwner(int(ordinary.Fd())); err == nil {
+		t.Fatal("accepted a regular file")
+	}
 	f, err := os.Open("/proc/self/ns/mnt")
 	if err != nil {
 		t.Fatal(err)
@@ -27,5 +35,18 @@ func TestNamespaceType(t *testing.T) {
 	defer f.Close()
 	if _, err := NamespaceOwner(int(f.Fd())); err == nil {
 		t.Fatal("expected network namespace type check")
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for _, name := range []string{"", "api-1.local", "service_2"} {
+		if !ValidName(name) {
+			t.Errorf("rejected %q", name)
+		}
+	}
+	for _, name := range []string{"a b", "a\nb", "app\n", "-app", "a/b"} {
+		if ValidName(name) {
+			t.Errorf("accepted %q", name)
+		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 func TestResolvePolicyCurrentUser(t *testing.T) {
 	me, _ := user.Current()
 	wantUID, _ := strconv.Atoi(me.Uid)
-	cfg := Config{AllowedUsers: []string{me.Username}, AllowedNetworks: map[string][]string{me.Username: {"lan"}}}
+	cfg := Config{Users: map[string][]string{me.Username: {"lan"}, "no-such-user-xnetd": {"dmz"}}}
 	set, err := cfg.ResolvePolicy()
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -20,18 +20,11 @@ func TestResolvePolicyCurrentUser(t *testing.T) {
 	}
 }
 
-func TestResolvePolicyUnknown(t *testing.T) {
-	if _, err := (&Config{AllowedUsers: []string{"no-such-user-xnetd"}}).ResolvePolicy(); err == nil {
-		t.Fatal("expected error for unknown user")
-	}
-}
-
-func TestMissingNetworkPolicy(t *testing.T) {
-	me, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (&Config{AllowedUsers: []string{me.Username}}).ResolvePolicy(); err == nil {
-		t.Fatal("missing policy accepted")
+func TestPolicyDeniesByDefault(t *testing.T) {
+	for _, users := range []map[string][]string{nil, {"no-such-user-xnetd": {"lan"}}} {
+		p, err := (&Config{Users: users}).ResolvePolicy()
+		if err != nil || len(p) != 0 {
+			t.Fatalf("policy=%v err=%v", p, err)
+		}
 	}
 }

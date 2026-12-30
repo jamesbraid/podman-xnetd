@@ -21,6 +21,10 @@ as_media() {
     su media -c "XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus $*"
 }
 
+as_other() {
+    su other -c "XDG_RUNTIME_DIR=/run/user/1002 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1002/bus $*"
+}
+
 run_media() {
     as_media "$*" || return $?
 }
@@ -93,6 +97,16 @@ wait_for_eth0_v6 app-auto
 RESOLVERS=$(as_media "podman exec app-auto cat /etc/resolv.conf")
 grep -Fx "nameserver 10.89.10.1" <<<"$RESOLVERS"
 grep -Fx "nameserver fd00:10:89:10::1" <<<"$RESOLVERS"
+
+as_other "podman run --rm --network none --annotation org.octanix.rootful_networks=rootful-b docker.io/library/alpine:3.20 ip -4 addr show eth0" | grep -F "inet 10.89.20."
+log "PASS: own-network-allowed"
+as_other "podman create --name denied --network none --annotation org.octanix.rootful_networks=rootful-dual docker.io/library/alpine:3.20 sleep infinity"
+if as_other "podman start denied"; then
+    fail "other-network-refused" "started on a network outside the account grants"
+    exit 1
+fi
+as_other "podman rm denied"
+log "PASS: other-network-refused"
 
 # Extract auto-assigned addresses
 AUTO_V4_FULL=$(as_media "podman exec app-auto ip -4 addr show eth0 2>&1" || true)

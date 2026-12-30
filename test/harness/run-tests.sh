@@ -20,10 +20,9 @@ install -m 0644 /out/deploy/xnetd.service /out/deploy/xnetd.socket /etc/systemd/
 
 # Write config.toml.
 cat > /etc/xnetd/config.toml <<'TOML'
-# Harness has only the media user; do not list users that don't exist
-# (xnetd fails to start if it can't resolve every allowed_users entry).
-allowed_users = ["media"]
-[allowed_networks]
+[users]
+ghost = ["rootful-dual"]
+other = ["rootful-b"]
 media = ["rootful-dual", "rootful-b", "press-net", "does-not-exist"]
 [paths]
 netavark = "/usr/lib/podman/netavark"
@@ -41,10 +40,9 @@ systemctl is-active xnetd.socket
 test -S /run/xnetd/sock
 log "xnetd.socket active, sock exists"
 
-# Ensure media user session is running.
 loginctl enable-linger media
-until [ -d /run/user/1001 ]; do sleep 1; done
-log "media user session ready"
+loginctl enable-linger other
+systemctl start user@1001.service user@1002.service
 
 RC=0
 /usr/local/lib/xnetd-tests/integration/run.sh || RC=$?

@@ -61,23 +61,20 @@ sudo install -D -m 0644 deploy/oci-hook-poststop.json /etc/containers/oci/hooks.
 sudo install -D -m 0644 deploy/xnetd.socket /etc/systemd/system/xnetd.socket
 sudo install -D -m 0644 deploy/xnetd.service /etc/systemd/system/xnetd.service
 
-# Reload systemd and enable
+# Reload systemd
 sudo systemctl daemon-reload
-sudo systemctl enable xnetd.socket
 ```
 
 ### 4. Configure xnetd
 
-Stop attached containers before upgrading. Install the matching daemon and hook together.
-Each allowed user needs an explicit list of network names. Use an empty list to permit cleanup only.
+Install the matching daemon, hook and configuration together. Replace `allowed_users` with a `[users]` table. Each account may join only the named networks. An empty list permits cleanup of its own recorded attachments. Missing accounts are skipped.
+
+Keep the previous network grants until older containers stop. To release an older attachment, xnetd checks the owner of its pinned namespace and every saved network.
 
 Create `/etc/xnetd/config.toml`:
 
 ```toml
-# Users allowed to request network attachment
-allowed_users = ["myuser"]
-
-[allowed_networks]
+[users]
 myuser = ["mynet"]
 
 [paths]
@@ -97,12 +94,14 @@ state_dir = "/run/xnetd"
 socket = "/run/xnetd/sock"
 ```
 
+Run `sudo systemctl enable --now xnetd.socket` after installing the configuration.
+
 ### 5. Configure Rootless Podman
 
 In `~/.config/containers/containers.conf` (or `/etc/containers/containers.conf`):
 
 ```toml
-[containers]
+[engine]
 # Point to xnetd's OCI hooks
 hooks_dir = ["/etc/containers/oci/hooks.d"]
 ```
@@ -122,7 +121,7 @@ The supplied system service runs xnetd as root on the bridge host. Run each work
 Once installed and configured, simply attach annotations to your containers:
 
 ```bash
-podman run \
+podman run --network none \
   --annotation org.octanix.rootful_networks=mynet \
   --annotation org.octanix.container_name=app.local \
   --annotation org.octanix.static_ip.mynet=10.0.0.42 \

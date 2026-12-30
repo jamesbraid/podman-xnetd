@@ -39,13 +39,16 @@ func TestHookSocketDefault(t *testing.T) {
 }
 
 func TestWriteResolvConfGuardNoop(t *testing.T) {
+	dir, err := os.Open("/proc/self/ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
 	for _, tc := range []struct {
-		pid          int
+		dir          *os.File
 		rootfs, data string
-	}{
-		{0, "", "dns"}, {0, "/x", "dns"}, {5, "", "dns"}, {5, "/x", ""},
-	} {
-		if err := writeResolvConf(tc.pid, tc.rootfs, tc.data); err != nil {
+	}{{nil, "", "dns"}, {nil, "/x", "dns"}, {dir, "", "dns"}, {dir, "/x", ""}} {
+		if err := writeResolvConf(tc.dir, tc.rootfs, tc.data); err != nil {
 			t.Fatal(err)
 		}
 	}

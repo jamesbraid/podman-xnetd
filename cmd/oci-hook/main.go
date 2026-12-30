@@ -73,10 +73,15 @@ func doCreateRuntime(st ociState, socket string) int {
 		logErr("cid=%s createRuntime needs pid>0", st.ID)
 		return 1
 	}
-	nsPath := fmt.Sprintf("/proc/%d/ns/net", st.Pid)
-	fd, err := unix.Open(nsPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	dir, err := os.Open(fmt.Sprintf("/proc/%d/ns", st.Pid))
 	if err != nil {
-		logErr("cid=%s open %s: %v", st.ID, nsPath, err)
+		logErr("cid=%s open namespaces: %v", st.ID, err)
+		return 1
+	}
+	defer dir.Close()
+	fd, err := unix.Openat(int(dir.Fd()), "net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		logErr("cid=%s open netns: %v", st.ID, err)
 		return 1
 	}
 	defer unix.Close(fd)
@@ -94,7 +99,7 @@ func doCreateRuntime(st ociState, socket string) int {
 		logErr("cid=%s attach failed: %s", st.ID, resp.Error)
 		return 1
 	}
-	if err := writeResolvConf(st.Pid, rootfs, resp.ResolvConf); err != nil {
+	if err := writeResolvConf(dir, rootfs, resp.ResolvConf); err != nil {
 		logErr("cid=%s DNS: %v", st.ID, err)
 	}
 	return 0

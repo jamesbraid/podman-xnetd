@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sync"
 	"syscall"
@@ -164,7 +165,7 @@ func (s *server) handleConn(conn *net.UnixConn) {
 		log.Printf("xnetd: peer uid: %v", err)
 		return
 	}
-	if !auth.Allowed(uid, s.allowedSet()) {
+	if uid == 0 || !auth.Allowed(uid, s.allowedSet()) {
 		log.Printf("xnetd: rejected uid %d", uid)
 		_ = proto.WriteResponse(conn, proto.Response{OK: false, Error: "uid not allowed"})
 		return
@@ -186,6 +187,9 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 	if !auth.ValidID(req.ContainerID) {
 		return proto.Response{Error: "invalid container ID"}
 	}
+	if !auth.ValidName(req.ContainerName) {
+		return proto.Response{Error: "invalid container name"}
+	}
 	lock := s.locks.get(req.ContainerID)
 	defer s.locks.put(req.ContainerID, lock)
 	lock.Lock()
@@ -198,18 +202,13 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 	if err != nil {
 		return proto.Response{Error: "cannot read attachment"}
 	}
-	if found && (cfg.OwnerUID == nil || *cfg.OwnerUID != uid) {
+	if found && !s.owns(uid, req, cfg, allowed) {
 		return proto.Response{Error: "attachment owner mismatch"}
 	}
 	switch req.Action {
 	case "attach":
-		if len(req.Networks) == 0 {
-			return proto.Response{Error: "no networks"}
-		}
-		for _, name := range req.Networks {
-			if !allowed[uid][name] {
-				return proto.Response{Error: "network not allowed"}
-			}
+		if !allowed.Permits(uid, req.Networks) {
+			return proto.Response{Error: "network not allowed"}
 		}
 		if req.RootfsPath != "" {
 			return proto.Response{Error: "upgrade OCI hook"}
@@ -224,7 +223,7 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 		return s.doAttach(uid, req, fd)
 	case "detach":
 		if !found {
-			return proto.Response{OK: true}
+			return proto.Response{Error: "unknown attachment"}
 		}
 		return s.doDetach(req)
 	default:
@@ -326,4 +325,22 @@ func announce(netnsPath string, status map[string]types.StatusBlock) {
 			}
 		}
 	}
+}
+
+func (s *server) owns(uid int, req proto.Request, cfg reconcile.AttachCfg, allowed config.Policy) bool {
+	if cfg.OwnerUID != nil {
+		return uid == *cfg.OwnerUID
+	}
+	// A legacy record has no UID. Its pin still identifies the account.
+	if req.Action != "detach" || cfg.Phase != "" || !allowed.Permits(uid, cfg.Networks) {
+		return false
+	}
+	path := filepath.Join(s.stateDir, "netns", req.ContainerID)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	owner, err := auth.NamespaceOwner(fd)
+	return err == nil && uid == owner
 }

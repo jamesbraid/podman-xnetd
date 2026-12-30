@@ -4,7 +4,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/user"
 	"strconv"
@@ -13,11 +15,10 @@ import (
 )
 
 type Config struct {
-	AllowedUsers    []string            `toml:"allowed_users"`
-	AllowedNetworks map[string][]string `toml:"allowed_networks"`
-	Paths           PathsConfig         `toml:"paths"`
-	Libnetwork      LibnetworkConfig    `toml:"libnetwork"`
-	Runtime         RuntimeConfig       `toml:"runtime"`
+	Users      map[string][]string `toml:"users"`
+	Paths      PathsConfig         `toml:"paths"`
+	Libnetwork LibnetworkConfig    `toml:"libnetwork"`
+	Runtime    RuntimeConfig       `toml:"runtime"`
 }
 type PathsConfig struct {
 	Netavark string `toml:"netavark"`
@@ -66,8 +67,13 @@ type Policy map[int]map[string]bool
 
 func (c *Config) ResolvePolicy() (Policy, error) {
 	policy := make(Policy)
-	for _, name := range c.AllowedUsers {
+	for name, allowed := range c.Users {
 		u, err := user.Lookup(name)
+		var missing user.UnknownUserError
+		if errors.As(err, &missing) {
+			log.Printf("xnetd: skipping unknown user %q", name)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve allowed user %q: %w", name, err)
 		}
@@ -78,10 +84,6 @@ func (c *Config) ResolvePolicy() (Policy, error) {
 		if _, ok := policy[uid]; ok {
 			return nil, fmt.Errorf("duplicate allowed uid %d", uid)
 		}
-		allowed, ok := c.AllowedNetworks[name]
-		if !ok {
-			return nil, fmt.Errorf("missing allowed_networks for %q", name)
-		}
 		policy[uid] = make(map[string]bool)
 		for _, network := range allowed {
 			if network == "" {
@@ -91,4 +93,16 @@ func (c *Config) ResolvePolicy() (Policy, error) {
 		}
 	}
 	return policy, nil
+}
+
+func (p Policy) Permits(uid int, networks []string) bool {
+	if len(networks) == 0 {
+		return false
+	}
+	for _, n := range networks {
+		if !p[uid][n] {
+			return false
+		}
+	}
+	return true
 }

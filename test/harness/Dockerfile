@@ -33,6 +33,13 @@ RUN install -d -m 0755 /etc/containers/oci/hooks.d /etc/xnetd /run/xnetd /usr/lo
 RUN mkdir -p /etc/systemd/system/user@1001.service.d \
     && printf '[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/1001\nExecStartPre=/bin/mkdir -p /run/user/1001\nExecStartPre=/bin/chmod 700 /run/user/1001\nExecStartPre=/bin/chown media:media /run/user/1001\n' \
        > /etc/systemd/system/user@1001.service.d/xdg-runtime.conf
+RUN groupadd -g 1002 other && useradd -m -u 1002 -g 1002 -s /bin/bash other \
+    && printf "media:200000:65536\nother:300000:65536\n" > /etc/subuid && cp /etc/subuid /etc/subgid \
+    && cp -r /home/media/.config /home/other/ && chown -R other:other /home/other/.config \
+    && touch /var/lib/systemd/linger/other \
+    && mkdir -p /etc/systemd/system/user@1002.service.d \
+    && sed -e "s/1001/1002/g" -e "s/media/other/g" /etc/systemd/system/user@1001.service.d/xdg-runtime.conf \
+       > /etc/systemd/system/user@1002.service.d/xdg-runtime.conf
 COPY test/harness/run-tests.sh /usr/local/bin/run-tests.sh
 COPY test/integration/ /usr/local/lib/xnetd-tests/integration/
 COPY test/pressure/    /usr/local/lib/xnetd-tests/pressure/

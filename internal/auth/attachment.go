@@ -4,10 +4,15 @@ package auth
 import (
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
+
+var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func ValidName(name string) bool { return name == "" || validName.MatchString(name) }
 
 func ValidID(id string) bool {
 	if len(id) != 64 || strings.ToLower(id) != id {

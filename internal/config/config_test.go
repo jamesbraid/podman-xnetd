@@ -20,7 +20,9 @@ func writeTOML(t *testing.T, body string) string {
 
 func TestLoadValid(t *testing.T) {
 	p := writeTOML(t, `
-allowed_users = ["alice", "bob"]
+[users]
+alice = ["blue"]
+bob = []
 [paths]
 netavark = "/usr/lib/podman/netavark"
 aardvark = "/usr/lib/podman/aardvark-dns"
@@ -36,10 +38,10 @@ socket = "/run/xnetd/sock"
 		t.Fatalf("Load: %v", err)
 	}
 	want := &Config{
-		AllowedUsers: []string{"alice", "bob"},
-		Paths:        PathsConfig{Netavark: "/usr/lib/podman/netavark", Aardvark: "/usr/lib/podman/aardvark-dns"},
-		Libnetwork:   LibnetworkConfig{NetworkConfigDir: "/etc/containers/networks", NetworkRunDir: "/run/containers/networks"},
-		Runtime:      RuntimeConfig{StateDir: "/run/xnetd", Socket: "/run/xnetd/sock"},
+		Users:      map[string][]string{"alice": {"blue"}, "bob": {}},
+		Paths:      PathsConfig{Netavark: "/usr/lib/podman/netavark", Aardvark: "/usr/lib/podman/aardvark-dns"},
+		Libnetwork: LibnetworkConfig{NetworkConfigDir: "/etc/containers/networks", NetworkRunDir: "/run/containers/networks"},
+		Runtime:    RuntimeConfig{StateDir: "/run/xnetd", Socket: "/run/xnetd/sock"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mismatch\n got %+v\n want %+v", got, want)
@@ -47,9 +49,16 @@ socket = "/run/xnetd/sock"
 }
 
 func TestLoadRejectsUnknownKey(t *testing.T) {
-	p := writeTOML(t, "allowed_users = [\"a\"]\nbogus_key = \"nope\"\n")
+	p := writeTOML(t, "bogus_key = \"nope\"\n")
 	_, err := Load(p)
 	if err == nil || !strings.Contains(err.Error(), "bogus_key") {
 		t.Fatalf("want strict error naming bogus_key, got %v", err)
+	}
+}
+
+func TestRejectUnscopedUsers(t *testing.T) {
+	_, err := Load(writeTOML(t, `allowed_users = ["alice"]`))
+	if err == nil || !strings.Contains(err.Error(), "allowed_users") {
+		t.Fatalf("legacy configuration: %v", err)
 	}
 }

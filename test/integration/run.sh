@@ -233,6 +233,16 @@ PEER_V6=$(podman inspect peer --format '{{range .NetworkSettings.Networks}}{{.Gl
 log "integration: peer v4=$PEER_V4 v6=$PEER_V6"
 sleep 2  # wait for aardvark to learn peer entry
 
+as_media "podman network create --driver netavark-xnetd --opt rootful_network=rootful-dual shared"
+as_media "podman run -d --network shared --name native docker.io/library/alpine:3.20 sleep infinity"
+as_media "podman inspect native" | jq -e '.[0].NetworkSettings.Networks.shared |
+    (.IPAddress | startswith("10.89.10.")) and (.GlobalIPv6Address | startswith("fd00:10:89:10:"))'
+as_media "podman exec native ping -c2 -W3 peer"
+podman exec peer ping -c2 -W3 native
+as_media "podman rm -ft 0 native"
+as_media "podman network rm shared"
+log "PASS: native driver inspection and DNS in both directions"
+
 # rootless→rootful v4 ping (by IP)
 log "integration: rootless->rootful v4 ping"
 PING_V4_OUT=$(as_media "podman exec app-static ping -c2 -W3 $PEER_V4 2>&1" || true)

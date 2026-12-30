@@ -4,7 +4,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"net"
 	"os"
 
 	"github.com/coreos/go-systemd/v22/journal"
@@ -90,7 +89,7 @@ func doCreateRuntime(st ociState, socket string) int {
 		logErr("cid=%s build request: %v", st.ID, err)
 		return 1
 	}
-	resp, err := roundTrip(socket, req, fd)
+	resp, err := proto.RoundTrip(socket, req, fd)
 	if err != nil {
 		logErr("cid=%s request: %v", st.ID, err)
 		return 1
@@ -106,26 +105,10 @@ func doCreateRuntime(st ociState, socket string) int {
 }
 
 func doPoststop(st ociState, socket string) {
-	resp, err := roundTrip(socket, proto.Request{Action: "detach", ContainerID: st.ID}, -1)
+	resp, err := proto.RoundTrip(socket, proto.Request{Action: "detach", ContainerID: st.ID}, -1)
 	if err != nil {
 		logErr("cid=%s poststop request: %v", st.ID, err)
 	} else if !resp.OK {
 		logErr("cid=%s detach failed: %s", st.ID, resp.Error)
 	}
-}
-
-func roundTrip(socket string, req proto.Request, fd int) (proto.Response, error) {
-	c, err := net.Dial("unix", socket)
-	if err != nil {
-		return proto.Response{}, err
-	}
-	defer c.Close()
-	uc, ok := c.(*net.UnixConn)
-	if !ok {
-		return proto.Response{}, fmt.Errorf("oci-hook: not a unix conn")
-	}
-	if err := proto.WriteRequest(uc, req, fd); err != nil {
-		return proto.Response{}, err
-	}
-	return proto.ReadResponse(uc)
 }

@@ -56,6 +56,7 @@ type attachmentBackend interface {
 }
 
 type server struct {
+	plugin   *pluginBroker
 	att      attachmentBackend
 	locks    *cidLocks
 	stateDir string
@@ -100,6 +101,13 @@ func serve(cfgPath string) int {
 	if err := reconcile.Reconcile(att, cfg.Runtime.StateDir); err != nil {
 		log.Printf("xnetd: reconcile: %v", err)
 	}
+	plugin := &pluginBroker{
+		backend: att, stateDir: cfg.Runtime.StateDir, locks: newCidLocks(),
+		namespaces: linuxPluginNamespaces{}, announce: announce,
+	}
+	if err := plugin.recover(); err != nil {
+		log.Printf("xnetd: plugin recovery: %v", err)
+	}
 	ln, err := systemd.ListenerOrNil()
 	if err != nil {
 		log.Printf("xnetd: activation: %v", err)
@@ -116,7 +124,7 @@ func serve(cfgPath string) int {
 			return 1
 		}
 	}
-	srv := &server{att: att, locks: newCidLocks(), stateDir: cfg.Runtime.StateDir}
+	srv := &server{plugin: plugin, att: att, locks: newCidLocks(), stateDir: cfg.Runtime.StateDir}
 	srv.setAllowed(uids)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -190,10 +198,13 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 	if !auth.ValidName(req.ContainerName) {
 		return proto.Response{Error: "invalid container name"}
 	}
-	lock := s.locks.get(req.ContainerID)
-	defer s.locks.put(req.ContainerID, lock)
-	lock.Lock()
-	defer lock.Unlock()
+	if req.Action == "plugin-setup" || req.Action == "plugin-teardown" {
+		if s.plugin == nil {
+			return proto.Response{Error: "plugin unavailable"}
+		}
+		return s.plugin.handle(s.allowedSet, uid, req, fd)
+	}
+	defer s.locks.acquire(req.ContainerID)()
 	allowed := s.allowedSet()
 	if !auth.Allowed(uid, allowed) {
 		return proto.Response{Error: "uid not allowed"}

@@ -6,8 +6,10 @@ package attach
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.podman.io/common/libnetwork/netavark"
@@ -46,6 +48,28 @@ func New(cfg *config.Config) (*Attacher, error) {
 		return nil, err
 	}
 	return &Attacher{iface: iface, cfg: cfg}, nil
+}
+
+func (a *Attacher) NetworkInspect(name string) (types.Network, error) {
+	return a.iface.NetworkInspect(name)
+}
+
+func (a *Attacher) Setup(namespacePath string, options types.SetupOptions) (map[string]types.StatusBlock, error) {
+	return a.iface.Setup(namespacePath, options)
+}
+
+func (a *Attacher) Teardown(namespacePath string, options types.TeardownOptions) error {
+	err := a.iface.Teardown(namespacePath, options)
+	if err != nil && strings.HasPrefix(err.Error(), "IPAM error:") {
+		held, checkErr := a.HasLease(proto.Request{ContainerID: options.ContainerID, Networks: slices.Collect(maps.Keys(options.Networks))})
+		if checkErr != nil {
+			return errors.Join(err, checkErr)
+		}
+		if !held {
+			return nil
+		}
+	}
+	return err
 }
 
 func (a *Attacher) netnsPath(cid string) string {
@@ -99,7 +123,7 @@ func (a *Attacher) Attach(req proto.Request) (map[string]types.StatusBlock, erro
 	if err != nil {
 		return nil, err
 	}
-	return a.iface.Setup(a.netnsPath(req.ContainerID), types.SetupOptions{NetworkOptions: opts})
+	return a.Setup(a.netnsPath(req.ContainerID), types.SetupOptions{NetworkOptions: opts})
 }
 
 func (a *Attacher) Detach(req proto.Request) error {
@@ -110,15 +134,5 @@ func (a *Attacher) Detach(req proto.Request) error {
 	if err != nil {
 		return err
 	}
-	err = a.iface.Teardown(a.netnsPath(req.ContainerID), types.TeardownOptions{NetworkOptions: opts})
-	if err != nil && strings.HasPrefix(err.Error(), "IPAM error:") {
-		held, checkErr := a.HasLease(req)
-		if checkErr != nil {
-			return errors.Join(err, checkErr)
-		}
-		if !held {
-			return nil
-		}
-	}
-	return err
+	return a.Teardown(a.netnsPath(req.ContainerID), types.TeardownOptions{NetworkOptions: opts})
 }

@@ -36,3 +36,12 @@ func (c *cidLocks) put(cid string, l *cidLock) {
 		delete(c.m, cid)
 	}
 }
+
+func (c *cidLocks) acquire(key string) func() {
+	l := c.get(key)
+	l.Lock()
+	return func() {
+		l.Unlock()
+		c.put(key, l)
+	}
+}

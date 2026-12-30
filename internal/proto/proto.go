@@ -13,6 +13,7 @@ import (
 	"net"
 	"strings"
 
+	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,17 +25,37 @@ type Request struct {
 	StaticIPs     map[string][]string `json:"static_ips,omitempty"`
 	Pid           int                 `json:"pid,omitempty"`
 	RootfsPath    string              `json:"rootfs_path,omitempty"`
+	Plugin        *PluginNetwork      `json:"plugin,omitempty"`
 }
 
 func ValidContainerID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\x00")
 }
 
+type PluginNetwork struct {
+	Marker  string                  `json:"marker"`
+	Network string                  `json:"network"`
+	Options types.PerNetworkOptions `json:"options"`
+}
+
 type Response struct {
-	ResolvConf string `json:"resolv_conf,omitempty"`
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
-	Log        string `json:"log,omitempty"`
+	Status     *types.StatusBlock `json:"status,omitempty"`
+	ResolvConf string             `json:"resolv_conf,omitempty"`
+	OK         bool               `json:"ok"`
+	Error      string             `json:"error,omitempty"`
+	Log        string             `json:"log,omitempty"`
+}
+
+func RoundTrip(socket string, req Request, fd int) (Response, error) {
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return Response{}, err
+	}
+	defer c.Close()
+	if err := WriteRequest(c, req, fd); err != nil {
+		return Response{}, err
+	}
+	return ReadResponse(c)
 }
 
 func frame(body []byte) []byte {

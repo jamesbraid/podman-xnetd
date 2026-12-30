@@ -48,15 +48,15 @@ func rootfsFromBundle(bundle string) (string, error) {
 	return spec.Root.Path, nil
 }
 
-func buildAttachRequest(st ociState) (proto.Request, error) {
+func buildAttachRequest(st ociState) (proto.Request, string, error) {
 	networks, staticIPs, name := parseAnnotations(st.Annotations)
 	if name == "" {
 		name = st.ID
 	}
 	rootfs, err := rootfsFromBundle(st.Bundle)
 	if err != nil {
-		return proto.Request{}, err
+		return proto.Request{}, "", err
 	}
 	return proto.Request{Action: "attach", ContainerID: st.ID, ContainerName: name,
-		Networks: networks, StaticIPs: staticIPs, Pid: st.Pid, RootfsPath: rootfs}, nil
+		Networks: networks, StaticIPs: staticIPs, Pid: st.Pid}, rootfs, nil
 }

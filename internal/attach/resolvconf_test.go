@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"go.podman.io/common/libnetwork/types"
-
-	"github.com/jamesbraid/podman-xnetd/internal/proto"
 )
 
 func TestRenderResolvConfDedupAndOrder(t *testing.T) {
@@ -16,7 +14,7 @@ func TestRenderResolvConfDedupAndOrder(t *testing.T) {
 		"net1": {DNSServerIPs: []net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("fd00::1")}},
 		"net2": {DNSServerIPs: []net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("10.0.0.2")}},
 	}
-	out := string(renderResolvConf(status))
+	out := string(RenderResolvConf(status))
 	for _, want := range []string{"nameserver 10.0.0.1", "nameserver fd00::1", "nameserver 10.0.0.2"} {
 		if strings.Count(out, want) != 1 {
 			t.Fatalf("want one %q in\n%s", want, out)
@@ -30,10 +28,8 @@ func TestRenderResolvConfDedupAndOrder(t *testing.T) {
 	}
 }
 
-func TestWriteResolvConfGuardNoop(t *testing.T) {
-	for _, req := range []proto.Request{{}, {RootfsPath: "/x"}, {Pid: 5}} {
-		if err := WriteResolvConf(req, nil); err != nil {
-			t.Fatalf("guarded no-op should be nil, got %v", err)
-		}
+func TestNoDNSServers(t *testing.T) {
+	if got := RenderResolvConf(map[string]types.StatusBlock{"net": {}}); len(got) > 0 {
+		t.Fatalf("got %q", got)
 	}
 }

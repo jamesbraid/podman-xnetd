@@ -23,6 +23,8 @@ cat > /etc/xnetd/config.toml <<'TOML'
 # Harness has only the media user; do not list users that don't exist
 # (xnetd fails to start if it can't resolve every allowed_users entry).
 allowed_users = ["media"]
+[allowed_networks]
+media = ["rootful-dual", "rootful-b", "press-net", "does-not-exist"]
 [paths]
 netavark = "/usr/lib/podman/netavark"
 aardvark = "/usr/lib/podman/aardvark-dns"

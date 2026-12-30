@@ -30,7 +30,7 @@ func PeerUID(c *net.UnixConn) (int, error) {
 }
 
 // Allowed reports whether uid is in the allowlist (nil denies all).
-func Allowed(uid int, allowed map[int]struct{}) bool {
+func Allowed(uid int, allowed map[int]map[string]bool) bool {
 	_, ok := allowed[uid]
 	return ok
 }

@@ -59,11 +59,11 @@ type server struct {
 	locks    *cidLocks
 	stateDir string
 	mu       sync.RWMutex
-	allowed  map[int]struct{}
+	allowed  config.Policy
 }
 
-func (s *server) setAllowed(m map[int]struct{}) { s.mu.Lock(); s.allowed = m; s.mu.Unlock() }
-func (s *server) allowedSet() map[int]struct{}  { s.mu.RLock(); defer s.mu.RUnlock(); return s.allowed }
+func (s *server) setAllowed(m config.Policy) { s.mu.Lock(); s.allowed = m; s.mu.Unlock() }
+func (s *server) allowedSet() config.Policy  { s.mu.RLock(); defer s.mu.RUnlock(); return s.allowed }
 
 func (s *server) reload(cfgPath string) {
 	cfg, err := config.Load(cfgPath)
@@ -71,7 +71,7 @@ func (s *server) reload(cfgPath string) {
 		log.Printf("xnetd: reload load: %v", err)
 		return
 	}
-	uids, err := cfg.ResolveAllowedUIDs()
+	uids, err := cfg.ResolvePolicy()
 	if err != nil {
 		log.Printf("xnetd: reload uids: %v", err)
 		return
@@ -86,7 +86,7 @@ func serve(cfgPath string) int {
 		log.Printf("xnetd: load config: %v", err)
 		return 1
 	}
-	uids, err := cfg.ResolveAllowedUIDs()
+	uids, err := cfg.ResolvePolicy()
 	if err != nil {
 		log.Printf("xnetd: resolve uids: %v", err)
 		return 1
@@ -177,29 +177,61 @@ func (s *server) handleConn(conn *net.UnixConn) {
 		log.Printf("xnetd: read request: %v", err)
 		return
 	}
-	if err := proto.WriteResponse(conn, s.handleRequest(req, fd)); err != nil {
+	if err := proto.WriteResponse(conn, s.handleRequest(uid, req, fd)); err != nil {
 		log.Printf("xnetd: write response: %v", err)
 	}
 }
 
-func (s *server) handleRequest(req proto.Request, fd int) proto.Response {
-	if !proto.ValidContainerID(req.ContainerID) {
+func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Response {
+	if !auth.ValidID(req.ContainerID) {
 		return proto.Response{Error: "invalid container ID"}
 	}
 	lock := s.locks.get(req.ContainerID)
 	lock.Lock()
 	defer lock.Unlock()
+	allowed := s.allowedSet()
+	if !auth.Allowed(uid, allowed) {
+		return proto.Response{Error: "uid not allowed"}
+	}
+	cfg, found, err := reconcile.ReadAttachCfg(s.stateDir, req.ContainerID)
+	if err != nil {
+		return proto.Response{Error: "cannot read attachment"}
+	}
+	if found && (cfg.OwnerUID == nil || *cfg.OwnerUID != uid) {
+		return proto.Response{Error: "attachment owner mismatch"}
+	}
 	switch req.Action {
 	case "attach":
-		return s.doAttach(req, fd)
+		if len(req.Networks) == 0 {
+			return proto.Response{Error: "no networks"}
+		}
+		for _, name := range req.Networks {
+			if !allowed[uid][name] {
+				return proto.Response{Error: "network not allowed"}
+			}
+		}
+		if req.RootfsPath != "" {
+			return proto.Response{Error: "upgrade OCI hook"}
+		}
+		owner, err := auth.NamespaceOwner(fd)
+		if err != nil {
+			return proto.Response{Error: err.Error()}
+		}
+		if owner != uid {
+			return proto.Response{Error: "network namespace owner mismatch"}
+		}
+		return s.doAttach(uid, req, fd)
 	case "detach":
+		if !found {
+			return proto.Response{OK: true}
+		}
 		return s.doDetach(req)
 	default:
-		return proto.Response{OK: false, Error: "unknown action: " + req.Action}
+		return proto.Response{Error: "unknown action"}
 	}
 }
 
-func (s *server) doAttach(req proto.Request, fd int) proto.Response {
+func (s *server) doAttach(uid int, req proto.Request, fd int) proto.Response {
 	process, err := reconcile.IdentifyProcess(req.Pid, fd)
 	if err != nil {
 		return proto.Response{Error: "identify process: " + err.Error()}
@@ -217,11 +249,12 @@ func (s *server) doAttach(req proto.Request, fd int) proto.Response {
 		if cfg.Phase == reconcile.Attached && cfg.Process != nil && *cfg.Process == process &&
 			cfg.Name == req.ContainerName && slices.Equal(cfg.Networks, req.Networks) &&
 			maps.EqualFunc(cfg.StaticIPs, req.StaticIPs, slices.Equal[[]string]) {
-			return proto.Response{OK: true}
+			return proto.Response{OK: true, ResolvConf: cfg.ResolvConf}
 		}
 		return proto.Response{Error: "container already has an attachment"}
 	}
 	cfg := reconcile.AttachCfg{
+		OwnerUID:  &uid,
 		Networks:  req.Networks,
 		StaticIPs: req.StaticIPs,
 		Name:      req.ContainerName,
@@ -260,14 +293,12 @@ func (s *server) doAttach(req proto.Request, fd int) proto.Response {
 		return rollback(attachErr)
 	}
 	cfg.Phase = reconcile.Attached
+	cfg.ResolvConf = string(attach.RenderResolvConf(status))
 	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
 		return rollback(fmt.Errorf("persist completed attach: %w", err))
 	}
-	if err := attach.WriteResolvConf(req, status); err != nil {
-		log.Printf("xnetd: resolv.conf %s: %v", cid, err)
-	}
 	announce(netnsPath, status)
-	return proto.Response{OK: true}
+	return proto.Response{OK: true, ResolvConf: cfg.ResolvConf}
 }
 
 func (s *server) doDetach(req proto.Request) proto.Response {

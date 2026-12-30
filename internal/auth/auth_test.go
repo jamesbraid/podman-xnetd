@@ -35,7 +35,7 @@ func TestPeerUIDIsCurrentProcess(t *testing.T) {
 }
 
 func TestAllowed(t *testing.T) {
-	set := map[int]struct{}{1000: {}, 1001: {}}
+	set := map[int]map[string]bool{1000: {}, 1001: {}}
 	for uid, want := range map[int]bool{1000: true, 1001: true, 0: false, 1002: false} {
 		if Allowed(uid, set) != want {
 			t.Fatalf("Allowed(%d) != %v", uid, want)

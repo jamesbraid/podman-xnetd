@@ -28,11 +28,13 @@ const (
 
 // AttachCfg gives recovery the original interface order and container lifetime.
 type AttachCfg struct {
-	Networks  []string            `json:"networks"`
-	StaticIPs map[string][]string `json:"static_ips,omitempty"`
-	Name      string              `json:"name,omitempty"`
-	Process   *Process            `json:"process,omitempty"`
-	Phase     Phase               `json:"phase,omitempty"`
+	OwnerUID   *int                `json:"owner_uid,omitempty"`
+	ResolvConf string              `json:"resolv_conf,omitempty"`
+	Networks   []string            `json:"networks"`
+	StaticIPs  map[string][]string `json:"static_ips,omitempty"`
+	Name       string              `json:"name,omitempty"`
+	Process    *Process            `json:"process,omitempty"`
+	Phase      Phase               `json:"phase,omitempty"`
 }
 
 type backend interface {

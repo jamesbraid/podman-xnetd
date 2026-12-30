@@ -13,10 +13,11 @@ import (
 )
 
 type Config struct {
-	AllowedUsers []string         `toml:"allowed_users"`
-	Paths        PathsConfig      `toml:"paths"`
-	Libnetwork   LibnetworkConfig `toml:"libnetwork"`
-	Runtime      RuntimeConfig    `toml:"runtime"`
+	AllowedUsers    []string            `toml:"allowed_users"`
+	AllowedNetworks map[string][]string `toml:"allowed_networks"`
+	Paths           PathsConfig         `toml:"paths"`
+	Libnetwork      LibnetworkConfig    `toml:"libnetwork"`
+	Runtime         RuntimeConfig       `toml:"runtime"`
 }
 type PathsConfig struct {
 	Netavark string `toml:"netavark"`
@@ -61,9 +62,10 @@ func Load(path string) (*Config, error) {
 	return &c, nil
 }
 
-// ResolveAllowedUIDs resolves AllowedUsers to a uid set once at startup.
-func (c *Config) ResolveAllowedUIDs() (map[int]struct{}, error) {
-	out := make(map[int]struct{}, len(c.AllowedUsers))
+type Policy map[int]map[string]bool
+
+func (c *Config) ResolvePolicy() (Policy, error) {
+	policy := make(Policy)
 	for _, name := range c.AllowedUsers {
 		u, err := user.Lookup(name)
 		if err != nil {
@@ -71,9 +73,22 @@ func (c *Config) ResolveAllowedUIDs() (map[int]struct{}, error) {
 		}
 		uid, err := strconv.Atoi(u.Uid)
 		if err != nil {
-			return nil, fmt.Errorf("parse uid for %q: %w", name, err)
+			return nil, err
 		}
-		out[uid] = struct{}{}
+		if _, ok := policy[uid]; ok {
+			return nil, fmt.Errorf("duplicate allowed uid %d", uid)
+		}
+		allowed, ok := c.AllowedNetworks[name]
+		if !ok {
+			return nil, fmt.Errorf("missing allowed_networks for %q", name)
+		}
+		policy[uid] = make(map[string]bool)
+		for _, network := range allowed {
+			if network == "" {
+				return nil, fmt.Errorf("empty network for %q", name)
+			}
+			policy[uid][network] = true
+		}
 	}
-	return out, nil
+	return policy, nil
 }

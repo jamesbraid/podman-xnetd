@@ -31,9 +31,10 @@ func ValidContainerID(id string) bool {
 }
 
 type Response struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-	Log   string `json:"log,omitempty"`
+	ResolvConf string `json:"resolv_conf,omitempty"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Log        string `json:"log,omitempty"`
 }
 
 func frame(body []byte) []byte {

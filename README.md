@@ -68,11 +68,17 @@ sudo systemctl enable xnetd.socket
 
 ### 4. Configure xnetd
 
+Stop attached containers before upgrading. Install the matching daemon and hook together.
+Each allowed user needs an explicit list of network names. Use an empty list to permit cleanup only.
+
 Create `/etc/xnetd/config.toml`:
 
 ```toml
 # Users allowed to request network attachment
 allowed_users = ["myuser"]
+
+[allowed_networks]
+myuser = ["mynet"]
 
 [paths]
 # Paths to podman network drivers

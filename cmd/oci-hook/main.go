@@ -80,7 +80,7 @@ func doCreateRuntime(st ociState, socket string) int {
 		return 1
 	}
 	defer unix.Close(fd)
-	req, err := buildAttachRequest(st)
+	req, rootfs, err := buildAttachRequest(st)
 	if err != nil {
 		logErr("cid=%s build request: %v", st.ID, err)
 		return 1
@@ -93,6 +93,9 @@ func doCreateRuntime(st ociState, socket string) int {
 	if !resp.OK {
 		logErr("cid=%s attach failed: %s", st.ID, resp.Error)
 		return 1
+	}
+	if err := writeResolvConf(st.Pid, rootfs, resp.ResolvConf); err != nil {
+		logErr("cid=%s DNS: %v", st.ID, err)
 	}
 	return 0
 }

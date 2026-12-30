@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jamesbraid/podman-xnetd/internal/auth"
+	"github.com/jamesbraid/podman-xnetd/internal/config"
 	"github.com/jamesbraid/podman-xnetd/internal/proto"
 	"github.com/jamesbraid/podman-xnetd/internal/reconcile"
 	"go.podman.io/common/libnetwork/types"
@@ -49,16 +51,20 @@ func TestAttachPersistsIntentBeforeSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
+	uid, err := auth.NamespaceOwner(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := proto.Request{
-		Action: "attach", ContainerID: "container", Networks: []string{"bridge"}, Pid: os.Getpid(),
+		Action: "attach", ContainerID: strings.Repeat("a0", 32), Networks: []string{"bridge"}, Pid: os.Getpid(),
 	}
 	dir := t.TempDir()
-	srv := &server{stateDir: dir, locks: newCidLocks()}
+	srv := &server{stateDir: dir, locks: newCidLocks(), allowed: config.Policy{uid: {"bridge": true}}}
 	calls := 0
 	a := setupBackend{setup: func() {
 		calls++
 		cfg, found, err := reconcile.ReadAttachCfg(dir, req.ContainerID)
-		if err != nil || !found || cfg.Phase != reconcile.SettingUp || len(cfg.Networks) != 1 || cfg.Networks[0] != "bridge" {
+		if err != nil || !found || cfg.OwnerUID == nil || *cfg.OwnerUID != uid || cfg.Phase != reconcile.SettingUp || len(cfg.Networks) != 1 || cfg.Networks[0] != "bridge" {
 			t.Fatalf("setup intent: cfg=%+v found=%v err=%v", cfg, found, err)
 		}
 	}}
@@ -67,7 +73,7 @@ func TestAttachPersistsIntentBeforeSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.att = a
-	if resp := srv.handleRequest(req, fd); resp.OK || !strings.Contains(resp.Error, "persist attach intent") || calls != 0 {
+	if resp := srv.handleRequest(uid, req, fd); resp.OK || !strings.Contains(resp.Error, "persist attach intent") || calls != 0 {
 		t.Fatalf("unwritable record: resp=%+v setup calls=%d", resp, calls)
 	}
 	if err := os.Remove(cfgDir); err != nil {
@@ -76,7 +82,7 @@ func TestAttachPersistsIntentBeforeSetup(t *testing.T) {
 
 	a.err = errors.New("IP already allocated")
 	srv.att = a
-	if resp := srv.handleRequest(req, fd); resp.OK || resp.Error != "attach: IP already allocated" {
+	if resp := srv.handleRequest(uid, req, fd); resp.OK || resp.Error != "attach: IP already allocated" {
 		t.Fatalf("setup failure: %+v", resp)
 	}
 	if cfg, found, err := reconcile.ReadAttachCfg(dir, req.ContainerID); err != nil || found {
@@ -86,7 +92,7 @@ func TestAttachPersistsIntentBeforeSetup(t *testing.T) {
 	a.err = nil
 	srv.att = a
 	for i := 0; i < 2; i++ {
-		if resp := srv.handleRequest(req, fd); !resp.OK {
+		if resp := srv.handleRequest(uid, req, fd); !resp.OK {
 			t.Fatalf("attach: %+v", resp)
 		}
 	}

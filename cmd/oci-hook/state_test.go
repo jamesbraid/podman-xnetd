@@ -40,10 +40,10 @@ func TestParseState(t *testing.T) {
 func TestBuildAttachRequest(t *testing.T) {
 	b := t.TempDir()
 	writeConfig(t, b, "rootfs")
-	req, err := buildAttachRequest(ociState{ID: "cid1", Pid: 999, Bundle: b,
+	req, rootfs, err := buildAttachRequest(ociState{ID: "cid1", Pid: 999, Bundle: b,
 		Annotations: map[string]string{"org.octanix.rootful_networks": "lan,dmz", "org.octanix.static_ip.lan": "10.0.0.2"}})
 	if err != nil || req.Action != "attach" || req.ContainerID != "cid1" || req.ContainerName != "cid1" ||
-		req.Pid != 999 || req.RootfsPath != filepath.Join(b, "rootfs") ||
+		req.Pid != 999 || req.RootfsPath != "" || rootfs != filepath.Join(b, "rootfs") ||
 		!reflect.DeepEqual(req.Networks, []string{"lan", "dmz"}) ||
 		!reflect.DeepEqual(req.StaticIPs, map[string][]string{"lan": {"10.0.0.2"}}) {
 		t.Fatalf("req=%+v err=%v", req, err)

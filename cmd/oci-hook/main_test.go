@@ -37,3 +37,16 @@ func TestHookSocketDefault(t *testing.T) {
 		t.Fatal("env override")
 	}
 }
+
+func TestWriteResolvConfGuardNoop(t *testing.T) {
+	for _, tc := range []struct {
+		pid          int
+		rootfs, data string
+	}{
+		{0, "", "dns"}, {0, "/x", "dns"}, {5, "", "dns"}, {5, "/x", ""},
+	} {
+		if err := writeResolvConf(tc.pid, tc.rootfs, tc.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

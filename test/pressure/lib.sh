@@ -2,7 +2,7 @@
 # Shared helpers for the pressure suite.
 # Source this file; do not execute directly.
 
-count_netns() { ls -1 /run/xnetd/netns 2>/dev/null | wc -l; }
+count_netns() { find /run/xnetd/plugin -name "*.ns" | wc -l; }
 count_veth()  { ip -o link | grep -c veth || true; }
 count_fd()    { ls -1 /proc/$(pgrep -x xnetd)/fd 2>/dev/null | wc -l; }
 

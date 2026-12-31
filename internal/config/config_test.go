@@ -31,7 +31,7 @@ network_config_dir = "/etc/containers/networks"
 network_run_dir = "/run/containers/networks"
 [runtime]
 state_dir = "/run/xnetd"
-socket = "/run/xnetd/sock"
+socket = "/var/lib/xnetd/sock"
 `)
 	got, err := Load(p)
 	if err != nil {
@@ -41,7 +41,7 @@ socket = "/run/xnetd/sock"
 		Users:      map[string][]string{"alice": {"blue"}, "bob": {}},
 		Paths:      PathsConfig{Netavark: "/usr/lib/podman/netavark", Aardvark: "/usr/lib/podman/aardvark-dns"},
 		Libnetwork: LibnetworkConfig{NetworkConfigDir: "/etc/containers/networks", NetworkRunDir: "/run/containers/networks"},
-		Runtime:    RuntimeConfig{StateDir: "/run/xnetd", Socket: "/run/xnetd/sock"},
+		Runtime:    RuntimeConfig{StateDir: "/run/xnetd", Socket: "/var/lib/xnetd/sock"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("mismatch\n got %+v\n want %+v", got, want)

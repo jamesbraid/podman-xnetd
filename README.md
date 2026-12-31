@@ -7,46 +7,28 @@ xnetd connects rootless Podman containers to existing host bridges. Containers s
 **Language:** Go 1.27+  
 **Build:** Static (`CGO_ENABLED=0`), no build tags, `-trimpath`
 
-## Choose one attachment method per container
+## Upgrading from OCI hooks
 
-Use the Netavark driver for new containers. Podman manages DNS, reports the assigned addresses in `podman inspect` and supports live network changes. Existing OCI hook deployments can keep their annotations and `--network none`.
+This branch supports the Netavark driver only. Use 1.1.0 as the transition release. It supports both attachment methods. Keep that release installed while migrating each workload.
 
-Both methods pass the network namespace to the host daemon over a Unix socket. The daemon calls Podman’s libnetwork, announces the addresses and records the attachment for cleanup. The kernel bridge carries traffic directly.
-
-## OCI hook annotations
-
-Containers specify which networks to attach via podman annotations:
-
-- **`org.octanix.rootful_networks`** (required): CSV of network names  
-  Example: `"ovn0,management"`
-
-- **`org.octanix.static_ip.<network>`** (optional): CSV of IPv4/IPv6 addresses for a specific network  
-  Example: `org.octanix.static_ip.ovn0=10.0.0.5,fd00::5`
-
-- **`org.octanix.container_name`** (optional): DNS name for the container (defaults to the container ID)
+1. Install the 1.1.0 daemon, socket and driver. Test a temporary driver container on the same bridge with a different address.
+2. Stop the old container with its hooks in place. Recreate it with the named network and its original addresses. Check DNS, reachability and restart behavior.
+3. Confirm there are no remaining hook-managed containers or records in the old `cfg` and `netns` directories under the state directory. Remove only xnetd’s hook definitions and hook binary.
+4. Install the driver-only release. Keep the `plugin` state and the host bridge intact.
 
 ## Installation
 
 ### 1. Get the Binaries
 
-Download from [releases](https://github.com/jamesbraid/podman-xnetd/releases):
+Set `XNETD_ARCHIVE` to the path of the downloaded release archive for your architecture.
 
 ```bash
-tar -xzf xnetd_1.1.0_linux_amd64.tar.gz
+tar -xzf "$XNETD_ARCHIVE"
 sudo install -D -m 0755 xnetd /usr/local/bin/xnetd
 sudo install -D -m 0755 netavark-xnetd /usr/local/libexec/netavark/netavark-xnetd
 ```
 
-### 2. Install OCI hooks if using annotations
-
-```bash
-sudo install -D -m 0755 oci-hook /usr/local/lib/xnet/oci-hook
-# Hook definitions tell podman to run oci-hook on container lifecycle events
-sudo install -D -m 0644 deploy/oci-hook.json /etc/containers/oci/hooks.d/xnetd-createruntime.json
-sudo install -D -m 0644 deploy/oci-hook-poststop.json /etc/containers/oci/hooks.d/xnetd-poststop.json
-```
-
-### 3. Install Systemd Units
+### 2. Install systemd units
 
 ```bash
 # Socket activation for xnetd daemon
@@ -57,11 +39,9 @@ sudo install -D -m 0644 deploy/xnetd.service /etc/systemd/system/xnetd.service
 sudo systemctl daemon-reload
 ```
 
-### 4. Configure xnetd
+### 3. Configure xnetd
 
-Install the matching daemon, hook and configuration together. Replace `allowed_users` with a `[users]` table. Each account may join only the named networks. An empty list permits cleanup of its own recorded attachments. Missing accounts are skipped.
-
-Keep the previous network grants until older containers stop. To release an older attachment, xnetd checks the owner of its pinned namespace and every saved network.
+Each account may join only its named networks. An empty list permits cleanup of its recorded attachments. Missing accounts are skipped.
 
 Create `/etc/xnetd/config.toml`:
 
@@ -82,35 +62,29 @@ network_run_dir = "/run/containers/networks"
 [runtime]
 # Where xnetd stores attachment state
 state_dir = "/run/xnetd"
-# Unix socket for OCI hooks to communicate with xnetd
 socket = "/var/lib/xnetd/sock"
 ```
 
 For a fresh installation, run `sudo systemctl enable --now xnetd.socket`. For a socket upgrade stop `xnetd.socket` and `xnetd.service` together before replacing the units, then reload systemd and start the socket again.
 
-Rootless Podman mounts a private `/run` before launching Netavark. The supplied socket listens at `/var/lib/xnetd/sock` and provides `/run/xnetd/sock` as a compatibility symlink for OCI hooks.
+Rootless Podman mounts a private `/run` before launching Netavark. The supplied socket listens at `/var/lib/xnetd/sock`.
 
-### 5. Configure Rootless Podman
+### 4. Configure Rootless Podman
 
 In `~/.config/containers/containers.conf` (or `/etc/containers/containers.conf`):
 
 ```toml
 [network]
 netavark_plugin_dirs = ["/usr/local/libexec/netavark"]
-
-[engine]
-# Point to xnetd's OCI hooks
-hooks_dir = ["/etc/containers/oci/hooks.d"]
 ```
 
-If you already use plugins, append the directory to your existing list. The hook directory is only needed for annotations.
+If you already use plugins, append the directory to your existing list.
 
 ## Host Requirements
 
-- **podman** (v4.0+): Container runtime
-- **netavark** (v1.0+): Network driver with bridge support
+- **podman** (tested on 5.8): Container runtime
+- **netavark** (tested on 1.17): Network driver with bridge support
 - **aardvark-dns** (v1.0+): Embedded DNS
-- The OCI hook uses `/usr/bin/nsenter` and `/usr/bin/tee`.
 - **xnetd**: This daemon
 
 The supplied system service runs xnetd as root on the bridge host. Run each workload with rootless Podman under its own service account.
@@ -124,23 +98,11 @@ podman network create --driver netavark-xnetd --opt rootful_network=mynet shared
 podman run --network shared --name app myimage:latest
 ```
 
-For static addresses, use `--network shared:ip=10.0.0.42,ip6=fd00::42`. Set subnets, DNS and routing on the host bridge. Do not add the hook annotations to a driver-managed container.
+For static addresses, use `--network shared:ip=10.0.0.42,ip6=fd00::42`. Set subnets, DNS and routing on the host bridge.
 
 The driver supports one attachment per host bridge and namespace. It requires the standard Podman runtime layout under `/run/user/<uid>/netns`. Published ports and extra per-container driver options are unsupported. Test coverage uses Podman 5.8 and Netavark 1.17.
 
-## OCI hook usage
-
-Once installed and configured, simply attach annotations to your containers:
-
-```bash
-podman run --network none \
-  --annotation org.octanix.rootful_networks=mynet \
-  --annotation org.octanix.container_name=app.local \
-  --annotation org.octanix.static_ip.mynet=10.0.0.42 \
-  myimage:latest
-```
-
-The xnetd daemon handles the rest. Logs appear in journalctl:
+Check daemon logs with the following command.
 
 ```bash
 journalctl -u xnetd -f
@@ -154,7 +116,6 @@ Clone the repo and build:
 git clone https://github.com/jamesbraid/podman-xnetd.git
 cd podman-xnetd
 go build -o xnetd ./cmd/xnetd
-go build -o oci-hook ./cmd/oci-hook
 go build -o netavark-xnetd ./cmd/netavark-xnetd
 ```
 
@@ -164,13 +125,4 @@ Run unit tests:
 go test ./...
 ```
 
-Run integration tests (requires podman + netavark + systemd cgroup):
-
-```bash
-docker run --privileged --cgroupns=host \
-  -v /sys/fs/cgroup:/sys/fs/cgroup \
-  -v "$PWD/out:/out:ro" \
-  xnetd-harness:local
-```
-
-See `test/harness/` for the test setup.
+The privileged integration and pressure suites run on disposable hosts. Follow the build, boot and test commands in `.github/workflows/ci.yml`.

@@ -5,14 +5,10 @@ import (
 	"go.podman.io/common/libnetwork/types"
 
 	"github.com/jamesbraid/podman-xnetd/internal/config"
-	"github.com/jamesbraid/podman-xnetd/internal/proto"
 )
 
 var (
-	_ func(*config.Config) (*Attacher, error)                              = New
-	_ func(*Attacher, proto.Request) (map[string]types.StatusBlock, error) = (*Attacher).Attach
-	_ func(*Attacher, proto.Request) error                                 = (*Attacher).Detach
-	_ func(*Attacher, int, string) (string, error)                         = (*Attacher).PinNetns
-	_ func(*Attacher, string) error                                        = (*Attacher).UnpinNetns
-	_ func(map[string]types.StatusBlock) []byte                            = RenderResolvConf
+	_ func(*config.Config) (*Attacher, error)                                           = New
+	_ func(*Attacher, string, types.SetupOptions) (map[string]types.StatusBlock, error) = (*Attacher).Setup
+	_ func(*Attacher, string, types.TeardownOptions) error                              = (*Attacher).Teardown
 )

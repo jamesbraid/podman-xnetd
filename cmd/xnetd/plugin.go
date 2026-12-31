@@ -14,13 +14,22 @@ import (
 	"github.com/jamesbraid/podman-xnetd/internal/auth"
 	"github.com/jamesbraid/podman-xnetd/internal/config"
 	"github.com/jamesbraid/podman-xnetd/internal/proto"
-	"github.com/jamesbraid/podman-xnetd/internal/reconcile"
 	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
 )
 
+type pluginPhase string
+
+const (
+	phasePinning   pluginPhase = "pinning"
+	phaseSettingUp pluginPhase = "setting-up"
+	phaseAttached  pluginPhase = "attached"
+	phaseDetaching pluginPhase = "detaching"
+	phaseDetached  pluginPhase = "detached"
+)
+
 type pluginBackend interface {
-	HasLease(proto.Request) (bool, error)
+	HasLease(types.NetworkOptions) (bool, error)
 	NetworkInspect(string) (types.Network, error)
 	Setup(string, types.SetupOptions) (map[string]types.StatusBlock, error)
 	Teardown(string, types.TeardownOptions) error
@@ -41,7 +50,7 @@ type pluginAttachment struct {
 	MarkerName  string               `json:"marker_name"`
 	Marker      fileIdentity         `json:"marker"`
 	NetworkID   string               `json:"network_id"`
-	Phase       reconcile.Phase      `json:"phase"`
+	Phase       pluginPhase          `json:"phase"`
 	Options     types.NetworkOptions `json:"options"`
 	Status      *types.StatusBlock   `json:"status,omitempty"`
 }
@@ -105,7 +114,7 @@ func (b *pluginBroker) apply(uid int, req proto.Request, fd int, ns fileIdentity
 			return proto.Response{OK: true}, b.cleanup(path, netname, *record)
 		}
 		switch record.Phase {
-		case reconcile.Attached:
+		case phaseAttached:
 			marker, err := b.namespaces.marker(uid, record.MarkerName)
 			if err != nil {
 				return proto.Response{}, err
@@ -117,7 +126,7 @@ func (b *pluginBroker) apply(uid int, req proto.Request, fd int, ns fileIdentity
 				return proto.Response{}, err
 			}
 			return proto.Response{OK: true, Status: record.Status}, nil
-		case reconcile.Pinning, reconcile.Detached:
+		case phasePinning, phaseDetached:
 			if err := b.cleanup(path, netname, *record); err != nil {
 				return proto.Response{}, err
 			}
@@ -134,7 +143,7 @@ func (b *pluginBroker) apply(uid int, req proto.Request, fd int, ns fileIdentity
 	defer b.lockInterface(ns, iface)()
 	return b.setup(path, netname, fd, pluginAttachment{
 		OwnerUID: uid, ContainerID: req.ContainerID, Namespace: ns,
-		MarkerName: req.Plugin.Marker, Options: opts, Phase: reconcile.Pinning,
+		MarkerName: req.Plugin.Marker, Options: opts, Phase: phasePinning,
 	})
 }
 
@@ -174,9 +183,9 @@ func (b *pluginBroker) setup(path, network string, fd int, record pluginAttachme
 	if err := b.namespaces.pin(pin, fd); err != nil {
 		return proto.Response{}, errors.Join(err, b.cleanup(path, network, record))
 	}
-	record.Phase = reconcile.SettingUp
+	record.Phase = phaseSettingUp
 	if err := writePluginAttachment(path, record); err != nil {
-		record.Phase = reconcile.Pinning
+		record.Phase = phasePinning
 		return proto.Response{}, errors.Join(err, b.cleanup(path, network, record))
 	}
 	opts := record.Options
@@ -189,7 +198,7 @@ func (b *pluginBroker) setup(path, network string, fd int, record pluginAttachme
 			return proto.Response{}, errors.Join(err, checkErr)
 		}
 		if !exists {
-			held, checkErr := b.backend.HasLease(proto.Request{ContainerID: opts.ContainerID, Networks: []string{network}})
+			held, checkErr := b.backend.HasLease(opts)
 			if checkErr != nil {
 				return proto.Response{}, errors.Join(err, checkErr)
 			}
@@ -208,7 +217,7 @@ func (b *pluginBroker) setup(path, network string, fd int, record pluginAttachme
 		err := errors.New("rootful setup returned no status for the requested interface")
 		return proto.Response{}, errors.Join(err, b.cleanup(path, network, record))
 	}
-	record.Phase, record.Status = reconcile.Attached, &result
+	record.Phase, record.Status = phaseAttached, &result
 	if err := writePluginAttachment(path, record); err != nil {
 		return proto.Response{}, errors.Join(err, b.cleanup(path, network, record))
 	}
@@ -231,15 +240,15 @@ func (b *pluginBroker) checkBridge(name, id string) error {
 
 func (b *pluginBroker) cleanup(path, network string, record pluginAttachment) error {
 	switch record.Phase {
-	case reconcile.Pinning, reconcile.Detached:
+	case phasePinning, phaseDetached:
 		return b.remove(path)
-	case reconcile.SettingUp, reconcile.Attached, reconcile.Detaching:
+	case phaseSettingUp, phaseAttached, phaseDetaching:
 	default:
 		return fmt.Errorf("unknown plugin attachment phase %q", record.Phase)
 	}
 	if err := b.checkBridge(network, record.NetworkID); err != nil {
 		if errors.Is(err, types.ErrNoSuchNetwork) || errors.Is(err, errBridgeChanged) {
-			held, checkErr := b.backend.HasLease(proto.Request{ContainerID: record.Options.ContainerID, Networks: []string{network}})
+			held, checkErr := b.backend.HasLease(record.Options)
 			if held || checkErr != nil {
 				return errors.Join(err, checkErr)
 			}
@@ -260,7 +269,7 @@ func (b *pluginBroker) cleanup(path, network string, record pluginAttachment) er
 	if ns != record.Namespace {
 		return errors.New("pinned namespace does not match plugin attachment")
 	}
-	record.Phase = reconcile.Detaching
+	record.Phase = phaseDetaching
 	if err := writePluginAttachment(path, record); err != nil {
 		return err
 	}
@@ -277,7 +286,7 @@ func (b *pluginBroker) cleanup(path, network string, record pluginAttachment) er
 }
 
 func (b *pluginBroker) finish(path string, record pluginAttachment) error {
-	record.Phase = reconcile.Detached
+	record.Phase = phaseDetached
 	if err := writePluginAttachment(path, record); err != nil {
 		return err
 	}
@@ -309,7 +318,7 @@ func readPluginAttachment(path, id string) (*pluginAttachment, error) {
 	}
 	if record.OwnerUID <= 0 || !auth.ValidID(record.ContainerID) || !validMarker(record.MarkerName) ||
 		record.Options.ContainerID != id || record.NetworkID == "" || len(record.Options.Networks) != 1 ||
-		(record.Phase == reconcile.Attached && record.Status == nil) {
+		(record.Phase == phaseAttached && record.Status == nil) {
 		return nil, errors.New("invalid plugin attachment record")
 	}
 	for network, opts := range record.Options.Networks {

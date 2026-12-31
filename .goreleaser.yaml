@@ -9,14 +9,6 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{ .Version }}"]
-  - id: oci-hook
-    main: ./cmd/oci-hook
-    binary: oci-hook
-    env: [CGO_ENABLED=0]
-    goos: [linux]
-    goarch: [amd64, arm64]
-    flags: [-trimpath]
-    ldflags: ["-s -w -X main.version={{ .Version }}"]
   - id: netavark-xnetd
     main: ./cmd/netavark-xnetd
     binary: netavark-xnetd
@@ -27,11 +19,10 @@ builds:
     ldflags: ["-s -w -X main.version={{ .Version }}"]
 archives:
   - id: default
-    ids: [xnetd, oci-hook, netavark-xnetd]
+    ids: [xnetd, netavark-xnetd]
     files:
       - LICENSE
       - README.md
-      - deploy/*.json
       - deploy/xnetd.socket
       - deploy/xnetd.service
     formats: [tar.gz]

@@ -27,9 +27,8 @@ jobs:
         run: |
           mkdir -p out/deploy
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o out/xnetd    ./cmd/xnetd
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o out/oci-hook ./cmd/oci-hook
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o out/netavark-xnetd ./cmd/netavark-xnetd
-          cp deploy/oci-hook.json deploy/oci-hook-poststop.json deploy/xnetd.service deploy/xnetd.socket out/deploy/
+          cp deploy/xnetd.service deploy/xnetd.socket out/deploy/
       - name: build harness
         run: docker build -f test/harness/Dockerfile -t xnetd-harness:local .
       - name: boot + run

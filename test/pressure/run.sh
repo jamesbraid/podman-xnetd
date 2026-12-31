@@ -23,6 +23,7 @@ RC=0
 log "pressure: setup network"
 podman network rm -f press-net 2>/dev/null || true
 podman network create --subnet 10.89.30.0/24 --subnet fd00:10:89:30::/64 press-net
+as_media "podman network create --driver netavark-xnetd --opt rootful_network=press-net press"
 
 log "pressure: pulling alpine image"
 as_media "podman pull docker.io/library/alpine:3.20 2>&1" | tail -3
@@ -33,12 +34,8 @@ podman pull docker.io/library/alpine:3.20 2>&1 | tail -2
 start_press_ctr() {
     local name="$1" ip="$2" ip6="$3"
     as_media "podman rm -f $name 2>/dev/null; true"
-    as_media "podman create --name $name --network none \
-        --annotation 'org.octanix.rootful_networks=press-net' \
-        --annotation 'org.octanix.static_ip.press-net=$ip,$ip6' \
-        --annotation 'org.octanix.container_name=$name' \
-        docker.io/library/alpine:3.20 sleep infinity 2>&1" | grep -v warning || true
-    as_media "podman start $name 2>&1" | grep -v warning || true
+    as_media "podman create --name $name --network press:ip=$ip,ip6=$ip6 docker.io/library/alpine:3.20 sleep infinity"
+    as_media "podman start $name"
 }
 
 # Concurrent-attach containers use v4-only static IPs (focus: concurrency + IPAM,
@@ -46,12 +43,8 @@ start_press_ctr() {
 start_press_ctr_v4() {
     local name="$1" ip="$2"
     as_media "podman rm -f $name 2>/dev/null; true"
-    as_media "podman create --name $name --network none \
-        --annotation 'org.octanix.rootful_networks=press-net' \
-        --annotation 'org.octanix.static_ip.press-net=$ip' \
-        --annotation 'org.octanix.container_name=$name' \
-        docker.io/library/alpine:3.20 sleep infinity 2>&1" | grep -v warning || true
-    as_media "podman start $name 2>&1" | grep -v warning || true
+    as_media "podman create --name $name --network press:ip=$ip docker.io/library/alpine:3.20 sleep infinity"
+    as_media "podman start $name"
 }
 
 # wait_for_eth0 in lib.sh uses as_media so it works for rootless containers.
@@ -91,7 +84,7 @@ BASE_FD=$(count_fd)
 log "pressure: baseline netns=$BASE_NETNS veth=$BASE_VETH fd=$BASE_FD"
 
 for i in $(seq 1 25); do
-    as_media "podman restart churn 2>&1" | grep -v warning || true
+    as_media "podman restart -t 0 churn"
     wait_for_eth0_ctr churn 30
     wait_for_eth0_v6_ctr churn 30
 done
@@ -169,7 +162,7 @@ if [ -n "$XNETD_PID" ]; then
     kill -9 "$XNETD_PID"
     log "pressure: killed xnetd pid=$XNETD_PID"
 else
-    log "pressure: xnetd not running at kill time (hook already returned)"
+    log "pressure: xnetd not running at kill time (driver already returned)"
 fi
 wait "$SPID" || true
 as_media "podman rm -f killtest 2>/dev/null" || true
@@ -198,17 +191,15 @@ PRE_VETH4=$(count_veth)
 PRE_NETNS4=$(count_netns)
 
 as_media "podman rm -f badnet 2>/dev/null; true"
-as_media "podman create --name badnet --network none \
-    --annotation 'org.octanix.rootful_networks=does-not-exist' \
-    --annotation 'org.octanix.container_name=badnet' \
-    docker.io/library/alpine:3.20 sleep infinity 2>&1" | grep -v warning || true
+as_media "podman network create --driver netavark-xnetd --opt rootful_network=does-not-exist missing"
+as_media "podman create --name badnet --network missing docker.io/library/alpine:3.20 sleep infinity"
 
 BADNET_OUT=$(as_media "podman start badnet 2>&1" || true)
 log "pressure: badnet start output: ${BADNET_OUT:-<empty>}"
 sleep 2
 BADNET_STATE=$(as_media "podman inspect --format '{{.State.Status}}' badnet 2>/dev/null" || echo "missing")
 log "pressure: badnet state=$BADNET_STATE"
-[ "$BADNET_STATE" != "running" ] \
+[ "$BADNET_STATE" != "running" ] && [ "$BADNET_STATE" != "missing" ] \
     || { fail "badnet-should-not-run" "badnet is still running with a nonexistent network"; RC=1; }
 
 systemctl is-active xnetd.socket \
@@ -230,6 +221,7 @@ as_media "podman rm -f badnet 2>/dev/null" || true
 
 # ── Teardown ───────────────────────────────────────────────────────────────────
 log "pressure: teardown"
+as_media "podman network rm press missing"
 podman network rm -f press-net 2>/dev/null || true
 
 log "pressure suite exit=$RC"

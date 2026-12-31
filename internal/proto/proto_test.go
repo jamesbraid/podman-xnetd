@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,9 +35,7 @@ func TestRequestRoundTripNoFD(t *testing.T) {
 	a, b := socketPair(t)
 	defer a.Close()
 	defer b.Close()
-	want := Request{Action: "attach", ContainerID: "abc", ContainerName: "web",
-		Networks: []string{"net0", "net1"}, StaticIPs: map[string][]string{"net0": {"10.0.0.5"}},
-		Pid: 4242, RootfsPath: "/run/rootfs"}
+	want := Request{Action: "plugin-setup", ContainerID: "abc", ContainerName: "web", Plugin: &PluginNetwork{Network: "net0", Marker: "netns-test", Options: types.PerNetworkOptions{StaticIPs: []net.IP{net.ParseIP("10.0.0.5")}}}}
 	errc := make(chan error, 1)
 	go func() { errc <- WriteRequest(a, want, -1) }()
 	got, fd, err := ReadRequest(b)
@@ -55,7 +54,7 @@ func TestResponseRoundTrip(t *testing.T) {
 	a, b := socketPair(t)
 	defer a.Close()
 	defer b.Close()
-	want := Response{OK: false, Error: "boom", Log: "l1\nl2"}
+	want := Response{OK: false, Error: "boom"}
 	errc := make(chan error, 1)
 	go func() { errc <- WriteResponse(a, want) }()
 	got, err := ReadResponse(b)

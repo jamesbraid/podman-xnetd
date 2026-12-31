@@ -16,7 +16,6 @@ import (
 
 	"github.com/jamesbraid/podman-xnetd/internal/config"
 	"github.com/jamesbraid/podman-xnetd/internal/proto"
-	"github.com/jamesbraid/podman-xnetd/internal/reconcile"
 	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
 )
@@ -31,8 +30,13 @@ type pluginTestBackend struct {
 	teardownErr error
 }
 
-func (b *pluginTestBackend) HasLease(req proto.Request) (bool, error) {
-	return b.leases[req.Networks[0]] == req.ContainerID, nil
+func (b *pluginTestBackend) HasLease(req types.NetworkOptions) (bool, error) {
+	for name := range req.Networks {
+		if b.leases[name] == req.ContainerID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (b *pluginTestBackend) NetworkInspect(name string) (types.Network, error) {
@@ -350,7 +354,7 @@ func TestPluginRecovery(t *testing.T) {
 	id := pluginID(101, identity, req.ContainerID, "bad")
 	path := filepath.Join(dir, "plugin", id+".json")
 	record, err := readPluginAttachment(path, id)
-	if err != nil || record == nil || record.Phase != reconcile.Detaching {
+	if err != nil || record == nil || record.Phase != phaseDetaching {
 		t.Fatalf("record=%+v err=%v", record, err)
 	}
 
@@ -362,19 +366,19 @@ func TestPluginRecovery(t *testing.T) {
 	if err := broker.recover(); err != nil || len(backend.leases) != 0 {
 		t.Fatalf("failed teardown still pending with live marker: %v", err)
 	}
-	for _, phase := range []reconcile.Phase{reconcile.SettingUp, reconcile.Attached} {
+	for _, phase := range []pluginPhase{phaseSettingUp, phaseAttached} {
 		if err := namespaces.pin(path+".ns", fd); err != nil {
 			t.Fatal(err)
 		}
 		backend.leases["bad"] = id
 		record.Phase = phase
-		if phase == reconcile.Attached {
+		if phase == phaseAttached {
 			record.Status = &types.StatusBlock{}
 		}
 		if err := writePluginAttachment(path, *record); err != nil {
 			t.Fatal(err)
 		}
-		if phase == reconcile.SettingUp {
+		if phase == phaseSettingUp {
 			if err := broker.recover(); err != nil || len(backend.leases) != 0 {
 				t.Fatalf("interrupted setup still pending: %v", err)
 			}

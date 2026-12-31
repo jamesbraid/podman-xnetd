@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jamesbraid/podman-xnetd/internal/proto"
 	"go.etcd.io/bbolt"
 	"go.podman.io/common/libnetwork/types"
 )
@@ -44,16 +43,16 @@ func TestFailedTeardownChecksLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &Attacher{cfg: cfg, iface: teardownFailure{err: errors.New("IPAM error: failed to find ip for subnet")}}
-	req := proto.Request{ContainerID: "held", Networks: []string{"other", "bridge"}}
-	if err := a.Detach(req); err == nil {
+	req := types.TeardownOptions{NetworkOptions: types.NetworkOptions{ContainerID: "held", Networks: map[string]types.PerNetworkOptions{"other": {}, "bridge": {}}}}
+	if err := a.Teardown("pin", req); err == nil {
 		t.Fatal("ignored an active lease")
 	}
 	req.ContainerID = "released"
-	if err := a.Detach(req); err != nil {
+	if err := a.Teardown("pin", req); err != nil {
 		t.Fatal(err)
 	}
 	a.iface = teardownFailure{err: errors.New("backend unavailable")}
-	if err := a.Detach(req); err == nil {
+	if err := a.Teardown("pin", req); err == nil {
 		t.Fatal("ignored a backend error")
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/jamesbraid/podman-xnetd/internal/auth"
-	"github.com/jamesbraid/podman-xnetd/internal/reconcile"
 	"golang.org/x/sys/unix"
 )
 
@@ -159,9 +158,9 @@ func (b *pluginBroker) recoverOne(path, id string) error {
 		return err
 	}
 	switch record.Phase {
-	case reconcile.Pinning, reconcile.Detached:
+	case phasePinning, phaseDetached:
 		return b.remove(path)
-	case reconcile.Attached:
+	case phaseAttached:
 		marker, err := b.namespaces.marker(record.OwnerUID, record.MarkerName)
 		if err == nil && marker == record.Marker {
 			return nil
@@ -170,7 +169,7 @@ func (b *pluginBroker) recoverOne(path, id string) error {
 			return err
 		}
 		fallthrough
-	case reconcile.SettingUp, reconcile.Detaching:
+	case phaseSettingUp, phaseDetaching:
 		for network := range record.Options.Networks {
 			return b.cleanup(path, network, *record)
 		}

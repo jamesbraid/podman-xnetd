@@ -3,17 +3,13 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"slices"
 	"sync"
 	"syscall"
 
@@ -22,7 +18,6 @@ import (
 	"github.com/jamesbraid/podman-xnetd/internal/config"
 	"github.com/jamesbraid/podman-xnetd/internal/neighbor"
 	"github.com/jamesbraid/podman-xnetd/internal/proto"
-	"github.com/jamesbraid/podman-xnetd/internal/reconcile"
 	"github.com/jamesbraid/podman-xnetd/internal/systemd"
 	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
@@ -47,21 +42,10 @@ func run(args []string, stdout io.Writer) int {
 	return serve(*cfgPath)
 }
 
-type attachmentBackend interface {
-	HasLease(proto.Request) (bool, error)
-	Attach(proto.Request) (map[string]types.StatusBlock, error)
-	PinNetns(int, string) (string, error)
-	Detach(proto.Request) error
-	UnpinNetns(string) error
-}
-
 type server struct {
-	plugin   *pluginBroker
-	att      attachmentBackend
-	locks    *cidLocks
-	stateDir string
-	mu       sync.RWMutex
-	allowed  config.Policy
+	plugin  *pluginBroker
+	mu      sync.RWMutex
+	allowed config.Policy
 }
 
 func (s *server) setAllowed(m config.Policy) { s.mu.Lock(); s.allowed = m; s.mu.Unlock() }
@@ -98,9 +82,6 @@ func serve(cfgPath string) int {
 		log.Printf("xnetd: attacher: %v", err)
 		return 1
 	}
-	if err := reconcile.Reconcile(att, cfg.Runtime.StateDir); err != nil {
-		log.Printf("xnetd: reconcile: %v", err)
-	}
 	plugin := &pluginBroker{
 		backend: att, stateDir: cfg.Runtime.StateDir, locks: newCidLocks(),
 		namespaces: linuxPluginNamespaces{}, announce: announce,
@@ -124,7 +105,7 @@ func serve(cfgPath string) int {
 			return 1
 		}
 	}
-	srv := &server{plugin: plugin, att: att, locks: newCidLocks(), stateDir: cfg.Runtime.StateDir}
+	srv := &server{plugin: plugin}
 	srv.setAllowed(uids)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -198,131 +179,10 @@ func (s *server) handleRequest(uid int, req proto.Request, fd int) proto.Respons
 	if !auth.ValidName(req.ContainerName) {
 		return proto.Response{Error: "invalid container name"}
 	}
-	if req.Action == "plugin-setup" || req.Action == "plugin-teardown" {
-		if s.plugin == nil {
-			return proto.Response{Error: "plugin unavailable"}
-		}
-		return s.plugin.handle(s.allowedSet, uid, req, fd)
+	if req.Action != "plugin-setup" && req.Action != "plugin-teardown" {
+		return proto.Response{Error: "expected a Netavark driver request"}
 	}
-	defer s.locks.acquire(req.ContainerID)()
-	allowed := s.allowedSet()
-	if !auth.Allowed(uid, allowed) {
-		return proto.Response{Error: "uid not allowed"}
-	}
-	cfg, found, err := reconcile.ReadAttachCfg(s.stateDir, req.ContainerID)
-	if err != nil {
-		return proto.Response{Error: "cannot read attachment"}
-	}
-	if found && !s.owns(uid, req, cfg, allowed) {
-		return proto.Response{Error: "attachment owner mismatch"}
-	}
-	switch req.Action {
-	case "attach":
-		if !allowed.Permits(uid, req.Networks) {
-			return proto.Response{Error: "network not allowed"}
-		}
-		if req.RootfsPath != "" {
-			return proto.Response{Error: "upgrade OCI hook"}
-		}
-		owner, err := auth.NamespaceOwner(fd)
-		if err != nil {
-			return proto.Response{Error: err.Error()}
-		}
-		if owner != uid {
-			return proto.Response{Error: "network namespace owner mismatch"}
-		}
-		return s.doAttach(uid, req, fd)
-	case "detach":
-		if !found {
-			return proto.Response{Error: "unknown attachment"}
-		}
-		if cfg.OwnerUID == nil {
-			cfg.OwnerUID = &uid
-			if err := reconcile.WriteAttachCfg(s.stateDir, req.ContainerID, cfg); err != nil {
-				return proto.Response{Error: "persist legacy owner: " + err.Error()}
-			}
-		}
-		return s.doDetach(req)
-	default:
-		return proto.Response{Error: "unknown action"}
-	}
-}
-
-func (s *server) doAttach(uid int, req proto.Request, fd int) proto.Response {
-	process, err := reconcile.IdentifyProcess(req.Pid, fd)
-	if err != nil {
-		return proto.Response{Error: "identify process: " + err.Error()}
-	}
-	cid := req.ContainerID
-	free, err := reconcile.RecoverAttachment(s.att, s.stateDir, cid)
-	if err != nil {
-		return proto.Response{Error: "recover previous attach: " + err.Error()}
-	}
-	if !free {
-		cfg, _, err := reconcile.ReadAttachCfg(s.stateDir, cid)
-		if err != nil {
-			return proto.Response{Error: err.Error()}
-		}
-		if cfg.Phase == reconcile.Attached && cfg.Process != nil && *cfg.Process == process &&
-			cfg.Name == req.ContainerName && slices.Equal(cfg.Networks, req.Networks) &&
-			maps.EqualFunc(cfg.StaticIPs, req.StaticIPs, slices.Equal[[]string]) {
-			return proto.Response{OK: true, ResolvConf: cfg.ResolvConf}
-		}
-		return proto.Response{Error: "container already has an attachment"}
-	}
-	cfg := reconcile.AttachCfg{
-		OwnerUID:  &uid,
-		Networks:  req.Networks,
-		StaticIPs: req.StaticIPs,
-		Name:      req.ContainerName,
-		Process:   &process,
-		Phase:     reconcile.Pinning,
-	}
-	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
-		return proto.Response{Error: "persist attach intent: " + err.Error()}
-	}
-	rollback := func(err error) proto.Response {
-		cleanupErr := reconcile.Cleanup(s.att, s.stateDir, cid)
-		return proto.Response{Error: errors.Join(err, cleanupErr).Error()}
-	}
-	netnsPath, err := s.att.PinNetns(fd, cid)
-	if err != nil {
-		return rollback(fmt.Errorf("pin netns: %w", err))
-	}
-	cfg.Phase = reconcile.SettingUp
-	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
-		return rollback(fmt.Errorf("persist setup intent: %w", err))
-	}
-	status, err := s.att.Attach(req)
-	if err != nil {
-		attachErr := fmt.Errorf("attach: %w", err)
-		held, checkErr := s.att.HasLease(req)
-		if checkErr != nil {
-			return proto.Response{Error: errors.Join(attachErr, checkErr).Error()}
-		}
-		if held {
-			return rollback(attachErr)
-		}
-		cfg.Phase = reconcile.Detached
-		if writeErr := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); writeErr != nil {
-			return proto.Response{Error: errors.Join(attachErr, writeErr).Error()}
-		}
-		return rollback(attachErr)
-	}
-	cfg.Phase = reconcile.Attached
-	cfg.ResolvConf = string(attach.RenderResolvConf(status))
-	if err := reconcile.WriteAttachCfg(s.stateDir, cid, cfg); err != nil {
-		return rollback(fmt.Errorf("persist completed attach: %w", err))
-	}
-	announce(netnsPath, status)
-	return proto.Response{OK: true, ResolvConf: cfg.ResolvConf}
-}
-
-func (s *server) doDetach(req proto.Request) proto.Response {
-	if err := reconcile.Poststop(s.att, s.stateDir, req.ContainerID); err != nil {
-		return proto.Response{Error: err.Error()}
-	}
-	return proto.Response{OK: true}
+	return s.plugin.handle(s.allowedSet, uid, req, fd)
 }
 
 func announce(netnsPath string, status map[string]types.StatusBlock) {
@@ -342,22 +202,4 @@ func announce(netnsPath string, status map[string]types.StatusBlock) {
 			}
 		}
 	}
-}
-
-func (s *server) owns(uid int, req proto.Request, cfg reconcile.AttachCfg, allowed config.Policy) bool {
-	if cfg.OwnerUID != nil {
-		return uid == *cfg.OwnerUID
-	}
-	// A legacy record has no UID. Its pin still identifies the account.
-	if req.Action != "detach" || !allowed.Permits(uid, cfg.Networks) {
-		return false
-	}
-	path := filepath.Join(s.stateDir, "netns", req.ContainerID)
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return false
-	}
-	defer unix.Close(fd)
-	owner, err := auth.NamespaceOwner(fd)
-	return err == nil && uid == owner
 }

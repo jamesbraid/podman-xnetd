@@ -17,7 +17,7 @@ func TestRequestPassesFD(t *testing.T) {
 	defer pr.Close()
 	defer pw.Close()
 	pw.WriteString("ping")
-	req := Request{Action: "attach", ContainerID: "c1", Networks: []string{"net0"}, Pid: 99}
+	req := Request{Action: "plugin-setup", ContainerID: "c1", Plugin: &PluginNetwork{Network: "net0", Marker: "netns-test"}}
 	errc := make(chan error, 1)
 	go func() { errc <- WriteRequest(a, req, int(pr.Fd())) }()
 	got, fd, err := ReadRequest(b)

@@ -23,11 +23,7 @@ RUN find /etc/systemd/system /lib/systemd/system -path '*.wants/*' \
 RUN groupadd -g 1001 media && useradd -m -u 1001 -g 1001 -s /bin/bash media \
     && echo 'media:200000:65536' > /etc/subuid && echo 'media:200000:65536' > /etc/subgid \
     && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/media
-RUN install -d -o media -g media -m 0755 /home/media/.config \
-    && install -d -o media -g media -m 0755 /home/media/.config/containers \
-    && printf '[engine]\nhooks_dir=["/etc/containers/oci/hooks.d"]\n' > /home/media/.config/containers/containers.conf \
-    && chown media:media /home/media/.config/containers/containers.conf
-RUN install -d -m 0755 /etc/containers/oci/hooks.d /etc/xnetd /run/xnetd /usr/local/lib/xnet
+RUN install -d -m 0755 /etc/xnetd /run/xnetd
 # Fix user@1001.service: set XDG_RUNTIME_DIR so systemd --user can start inside container.
 # logind in a container does not create /run/user/<uid> automatically.
 RUN mkdir -p /etc/systemd/system/user@1001.service.d \
@@ -35,7 +31,6 @@ RUN mkdir -p /etc/systemd/system/user@1001.service.d \
        > /etc/systemd/system/user@1001.service.d/xdg-runtime.conf
 RUN groupadd -g 1002 other && useradd -m -u 1002 -g 1002 -s /bin/bash other \
     && printf "media:200000:65536\nother:300000:65536\n" > /etc/subuid && cp /etc/subuid /etc/subgid \
-    && cp -r /home/media/.config /home/other/ && chown -R other:other /home/other/.config \
     && touch /var/lib/systemd/linger/other \
     && mkdir -p /etc/systemd/system/user@1002.service.d \
     && sed -e "s/1001/1002/g" -e "s/media/other/g" /etc/systemd/system/user@1001.service.d/xdg-runtime.conf \

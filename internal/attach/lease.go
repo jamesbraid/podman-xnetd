@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/jamesbraid/podman-xnetd/internal/proto"
 	"go.etcd.io/bbolt"
+	"go.podman.io/common/libnetwork/types"
 )
 
 // Libnetwork can return an error before or after releasing a lease.
 // Only inspect its per-network ID index, and leave all mutations to libnetwork.
-func (a *Attacher) HasLease(req proto.Request) (bool, error) {
+func (a *Attacher) HasLease(req types.NetworkOptions) (bool, error) {
 	path := filepath.Join(a.cfg.Libnetwork.NetworkRunDir, "ipam.db")
 	db, err := bbolt.Open(path, 0600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
 	if errors.Is(err, os.ErrNotExist) {
@@ -25,7 +25,7 @@ func (a *Attacher) HasLease(req proto.Request) (bool, error) {
 	defer db.Close()
 	found := false
 	err = db.View(func(tx *bbolt.Tx) error {
-		for _, name := range req.Networks {
+		for name := range req.Networks {
 			network := tx.Bucket([]byte(name))
 			if network == nil {
 				continue

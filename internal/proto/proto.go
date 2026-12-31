@@ -2,7 +2,7 @@
 // Copyright 2026 James Braid
 
 // Package proto is the xnetd wire protocol: 4-byte big-endian length prefix
-// + JSON body; attach passes one netns fd via SCM_RIGHTS.
+// + JSON body; both actions pass one netns fd via SCM_RIGHTS.
 package proto
 
 import (
@@ -11,25 +11,16 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 
 	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
 )
 
 type Request struct {
-	Action        string              `json:"action"`
-	ContainerID   string              `json:"container_id"`
-	ContainerName string              `json:"container_name"`
-	Networks      []string            `json:"networks"`
-	StaticIPs     map[string][]string `json:"static_ips,omitempty"`
-	Pid           int                 `json:"pid,omitempty"`
-	RootfsPath    string              `json:"rootfs_path,omitempty"`
-	Plugin        *PluginNetwork      `json:"plugin,omitempty"`
-}
-
-func ValidContainerID(id string) bool {
-	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\x00")
+	Action        string         `json:"action"`
+	ContainerID   string         `json:"container_id"`
+	ContainerName string         `json:"container_name"`
+	Plugin        *PluginNetwork `json:"plugin,omitempty"`
 }
 
 type PluginNetwork struct {
@@ -39,11 +30,9 @@ type PluginNetwork struct {
 }
 
 type Response struct {
-	Status     *types.StatusBlock `json:"status,omitempty"`
-	ResolvConf string             `json:"resolv_conf,omitempty"`
-	OK         bool               `json:"ok"`
-	Error      string             `json:"error,omitempty"`
-	Log        string             `json:"log,omitempty"`
+	Status *types.StatusBlock `json:"status,omitempty"`
+	OK     bool               `json:"ok"`
+	Error  string             `json:"error,omitempty"`
 }
 
 func RoundTrip(socket string, req Request, fd int) (Response, error) {

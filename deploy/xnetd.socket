@@ -2,7 +2,6 @@
 Description=xnetd rootful-networking daemon socket
 [Socket]
 ListenStream=/var/lib/xnetd/sock
-Symlinks=/run/xnetd/sock
 RemoveOnStop=yes
 SocketMode=0666
 [Install]

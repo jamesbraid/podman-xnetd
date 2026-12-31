@@ -5,12 +5,6 @@
 #
 # Platform: debian:sid-slim — podman 5.8.3, netavark 1.17.2, aardvark-dns 1.17.1
 # These versions align with go.podman.io/common v0.67.1 (deployment target).
-#
-# Annotation design note (verified):
-#   Comma-in-annotation-value SURVIVES intact through podman 5.8.3 to config.json.
-#   The earlier podman 4.3.1 comma-split was a CLI version quirk, not a design flaw.
-#   Dual-stack static IPs use the current comma-separated scheme:
-#     org.octanix.static_ip.<net>=<v4-addr>,<v6-addr>
 set -Eeuo pipefail
 
 log()  { printf '=== %s\n' "$*" >&2; }
@@ -79,28 +73,26 @@ as_media "podman pull docker.io/library/alpine:3.20 2>&1" | tail -3 || true
 podman pull docker.io/library/alpine:3.20 2>&1 | tail -2 || true
 
 # ══════════════════════════════════════════════════════════════════════════════
-# TEST 1 — AUTO-IPAM: no static_ip annotation → libnetwork allocates both
-#           a v4 and a v6 address automatically.
-# This tests the StaticIPs=nil path in attach.buildNetworkOptions.
+# TEST 1 — auto-IPAM on both stacks.
 # ══════════════════════════════════════════════════════════════════════════════
 log "integration: === AUTO-IPAM TEST ==="
 run_media "podman rm -f app-auto 2>/dev/null" || true
-run_media "podman create --name app-auto --network none \
-  --annotation 'org.octanix.rootful_networks=rootful-dual' \
-  --annotation 'org.octanix.container_name=app-auto' \
-  docker.io/library/alpine:3.20 sleep infinity 2>&1" | grep -v "level=warning" || true
+as_media "podman network create --driver netavark-xnetd --opt rootful_network=rootful-dual shared"
+as_other "podman network create --driver netavark-xnetd --opt rootful_network=rootful-dual denied-net"
+as_other "podman network create --driver netavark-xnetd --opt rootful_network=rootful-b allowed"
+run_media "podman create --name app-auto --network shared docker.io/library/alpine:3.20 sleep infinity"
 
 log "integration: starting app-auto (no static IPs — auto-IPAM)"
-run_media "podman start app-auto 2>&1" | grep -v "level=warning" || true
+run_media "podman start app-auto"
 wait_for_eth0 app-auto
 wait_for_eth0_v6 app-auto
 RESOLVERS=$(as_media "podman exec app-auto cat /etc/resolv.conf")
 grep -Fx "nameserver 10.89.10.1" <<<"$RESOLVERS"
 grep -Fx "nameserver fd00:10:89:10::1" <<<"$RESOLVERS"
 
-as_other "podman run --rm --network none --annotation org.octanix.rootful_networks=rootful-b docker.io/library/alpine:3.20 ip -4 addr show eth0" | grep -F "inet 10.89.20."
+as_other "podman run --rm --network allowed docker.io/library/alpine:3.20 ip -4 addr show eth0" | grep -F "inet 10.89.20."
 log "PASS: own-network-allowed"
-as_other "podman create --name denied --network none --annotation org.octanix.rootful_networks=rootful-dual docker.io/library/alpine:3.20 sleep infinity"
+as_other "podman create --name denied --network denied-net docker.io/library/alpine:3.20 sleep infinity"
 if as_other "podman start denied"; then
     fail "other-network-refused" "started on a network outside the account grants"
     exit 1
@@ -145,40 +137,35 @@ else
     fail "auto-ipam-ping-v6" "ping6 $AUTO_V6 failed"; RC=1
 fi
 
-# A bind pin outlives the container when the stop hook cannot reach xnetd.
+# Hold the pin across a missed teardown, then release the exact lease.
 AUTO_ID=$(as_media "podman inspect --format '{{.ID}}' app-auto")
-AUTO_PIN="/run/xnetd/netns/$AUTO_ID"
-AUTO_CFG="/run/xnetd/cfg/$AUTO_ID.json"
+AUTO_CFG=$(grep -l "$AUTO_ID" /run/xnetd/plugin/*.json)
+AUTO_PIN="$AUTO_CFG.ns"
 systemctl restart xnetd.service
 test -f "$AUTO_CFG"
 test -e "$AUTO_PIN"
 ping -c1 -W3 "$AUTO_V4"
 systemctl stop xnetd.socket xnetd.service
-run_media "podman stop app-auto"
+if run_media "podman rm -ft 0 app-auto"; then
+    fail "offline teardown" "driver succeeded without its broker"
+    exit 1
+fi
 test -e "$AUTO_PIN"
 systemctl start xnetd.service
 test ! -e "$AUTO_PIN"
 test ! -e "$AUTO_CFG"
 podman run --rm --network rootful-dual --ip "$AUTO_V4" --ip6 "$AUTO_V6" docker.io/library/alpine:3.20 true
-log "PASS: recovered both addresses after missed poststop"
-run_media "podman rm app-auto"
+log "PASS: recovered both addresses after missed teardown"
 
 # ══════════════════════════════════════════════════════════════════════════════
-# TEST 2 — STATIC DUAL-STACK: explicit v4 + v6 static IPs in one comma-separated
-#           annotation value.  Verified: podman 5.8.3 passes comma-in-value intact
-#           to config.json; the 4.3.1 comma-split was a version quirk, not a design
-#           flaw.  Annotation scheme unchanged.
+# TEST 2 — static dual-stack addressing.
 # ══════════════════════════════════════════════════════════════════════════════
 log "integration: === STATIC DUAL-STACK TEST ==="
 run_media "podman rm -f app-static 2>/dev/null" || true
-run_media "podman create --name app-static --network none \
-  --annotation 'org.octanix.rootful_networks=rootful-dual' \
-  --annotation 'org.octanix.static_ip.rootful-dual=10.89.10.50,fd00:10:89:10::50' \
-  --annotation 'org.octanix.container_name=app-static' \
-  docker.io/library/alpine:3.20 sleep infinity 2>&1" | grep -v "level=warning" || true
+run_media "podman create --name app-static --network shared:ip=10.89.10.50,ip6=fd00:10:89:10::50 docker.io/library/alpine:3.20 sleep infinity"
 
 log "integration: starting app-static"
-run_media "podman start app-static 2>&1" | grep -v "level=warning" || true
+run_media "podman start app-static"
 wait_for_eth0 app-static
 wait_for_eth0_v6 app-static
 
@@ -233,7 +220,6 @@ PEER_V6=$(podman inspect peer --format '{{range .NetworkSettings.Networks}}{{.Gl
 log "integration: peer v4=$PEER_V4 v6=$PEER_V6"
 sleep 2  # wait for aardvark to learn peer entry
 
-as_media "podman network create --driver netavark-xnetd --opt rootful_network=rootful-dual shared"
 as_media "podman run -d --network shared --name native docker.io/library/alpine:3.20 sleep infinity"
 as_media "podman inspect native" | jq -e '.[0].NetworkSettings.Networks.shared |
     (.IPAddress | startswith("10.89.10.")) and (.GlobalIPv6Address | startswith("fd00:10:89:10:"))'
@@ -245,7 +231,6 @@ as_media "podman network rm secondary"
 as_media "podman exec native ping -c2 -W3 peer"
 podman exec peer ping -c2 -W3 native
 as_media "podman rm -ft 0 native"
-as_media "podman network rm shared"
 log "PASS: native driver inspection and DNS in both directions"
 
 # rootless→rootful v4 ping (by IP)
@@ -348,6 +333,8 @@ fi
 log "integration: teardown"
 run_media "podman stop app-static 2>/dev/null" || true
 run_media "podman rm -f app-static 2>/dev/null" || true
+as_media "podman network rm shared"
+as_other "podman network rm denied-net allowed"
 podman rm -f peer 2>/dev/null || true
 podman network rm -f rootful-dual rootful-b 2>/dev/null || true
 

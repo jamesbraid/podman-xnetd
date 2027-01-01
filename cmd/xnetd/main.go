@@ -154,7 +154,7 @@ func (s *server) handleConn(conn *net.UnixConn) {
 		log.Printf("xnetd: peer uid: %v", err)
 		return
 	}
-	if uid == 0 || !auth.Allowed(uid, s.allowedSet()) {
+	if uid == 0 || (!auth.Allowed(uid, s.allowedSet()) && !s.plugin.owns(uid, "")) {
 		log.Printf("xnetd: rejected uid %d", uid)
 		_ = proto.WriteResponse(conn, proto.Response{OK: false, Error: "uid not allowed"})
 		return

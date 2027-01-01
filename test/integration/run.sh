@@ -90,7 +90,8 @@ RESOLVERS=$(as_media "podman exec app-auto cat /etc/resolv.conf")
 grep -Fx "nameserver 10.89.10.1" <<<"$RESOLVERS"
 grep -Fx "nameserver fd00:10:89:10::1" <<<"$RESOLVERS"
 
-as_other "podman run --rm --network allowed docker.io/library/alpine:3.20 ip -4 addr show eth0" | grep -F "inet 10.89.20."
+as_other "podman run -d --name grant-test --network allowed docker.io/library/alpine:3.20 sleep infinity"
+as_other "podman exec grant-test ip -4 addr show eth0" | grep -F "inet 10.89.20."
 log "PASS: own-network-allowed"
 as_other "podman create --name denied --network denied-net docker.io/library/alpine:3.20 sleep infinity"
 if as_other "podman start denied"; then
@@ -99,6 +100,23 @@ if as_other "podman start denied"; then
 fi
 as_other "podman rm denied"
 log "PASS: other-network-refused"
+
+# Revocation blocks new attachments while the running container can still detach.
+mv /etc/xnetd/users.d/other.toml /etc/xnetd/users.d/other.toml.partial
+systemctl try-reload-or-restart xnetd.service
+for i in {1..50}; do
+    if journalctl -q -u xnetd.service --no-pager | grep -F "reloaded allowlist (1 uids)"; then break; fi
+    sleep 0.1
+done
+journalctl -q -u xnetd.service --no-pager | grep -F "reloaded allowlist (1 uids)"
+if refusal=$(as_other "podman run --rm --network allowed docker.io/library/alpine:3.20 true" 2>&1); then
+    fail "revoked-account" "new attachment succeeded after removal"
+    exit 1
+fi
+grep -F "uid not allowed" <<<"$refusal"
+as_other "podman rm -ft 0 grant-test"
+test "$(find /run/xnetd/plugin -name '*.json' | wc -l)" -eq 1
+log "PASS: revoked account released its attachment"
 
 # Extract auto-assigned addresses
 AUTO_V4_FULL=$(as_media "podman exec app-auto ip -4 addr show eth0 2>&1" || true)

@@ -20,10 +20,13 @@ printf '[network]\nnetavark_plugin_dirs=["/usr/local/libexec/netavark"]\n' > /et
 install -m 0644 /out/deploy/xnetd.service /out/deploy/xnetd.socket /etc/systemd/system/
 
 # Write config.toml.
+install -d -m 0755 /etc/xnetd/users.d
+printf 'networks = ["rootful-b"]\n' > /etc/xnetd/users.d/other.toml
+chmod 0644 /etc/xnetd/users.d/other.toml
 cat > /etc/xnetd/config.toml <<'TOML'
+users_dir = "/etc/xnetd/users.d"
 [users]
 ghost = ["rootful-dual"]
-other = ["rootful-b"]
 media = ["rootful-dual", "rootful-b", "press-net", "does-not-exist"]
 [paths]
 netavark = "/usr/lib/podman/netavark"

@@ -157,9 +157,10 @@ func (b *pluginBroker) recoverOne(path, id string) error {
 	if err != nil || record == nil {
 		return err
 	}
+	b.track(*record)
 	switch record.Phase {
 	case phasePinning, phaseDetached:
-		return b.remove(path)
+		return b.remove(path, *record)
 	case phaseAttached:
 		marker, err := b.namespaces.marker(record.OwnerUID, record.MarkerName)
 		if err == nil && marker == record.Marker {

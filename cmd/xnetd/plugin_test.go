@@ -296,7 +296,13 @@ func TestPluginLifecycle(t *testing.T) {
 	call("setup", "a", "network not allowed")
 	call("teardown", "a", "")
 	call("teardown", "a", "")
+	srv.setAllowed(config.Policy{})
+	call("teardown", "a", "uid not allowed")
+	call("setup", "b", "uid not allowed")
 	call("teardown", "b", "")
+	if srv.plugin.owns(uid, "") {
+		t.Fatal("retained cleanup access after last teardown")
+	}
 
 	listener.Close()
 	<-done

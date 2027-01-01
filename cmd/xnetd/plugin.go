@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 
 	"github.com/jamesbraid/podman-xnetd/internal/auth"
 	"github.com/jamesbraid/podman-xnetd/internal/config"
@@ -36,6 +37,8 @@ type pluginBackend interface {
 }
 
 type pluginBroker struct {
+	ownerMu    sync.Mutex
+	owned      map[int]map[string]bool
 	backend    pluginBackend
 	stateDir   string
 	locks      *cidLocks
@@ -78,7 +81,7 @@ func (b *pluginBroker) handle(policy func() config.Policy, uid int, req proto.Re
 	id := pluginID(uid, ns, req.ContainerID, netname)
 	defer b.locks.acquire(id)()
 	allowed := policy()
-	if uid == 0 || !auth.Allowed(uid, allowed) {
+	if uid == 0 || (!auth.Allowed(uid, allowed) && (req.Action != "plugin-teardown" || !b.owns(uid, id))) {
 		return proto.Response{Error: "uid not allowed"}
 	}
 	setup := req.Action == "plugin-setup"
@@ -180,6 +183,7 @@ func (b *pluginBroker) setup(path, network string, fd int, record pluginAttachme
 	if err := writePluginAttachment(path, record); err != nil {
 		return proto.Response{}, err
 	}
+	b.track(record)
 	if err := b.namespaces.pin(pin, fd); err != nil {
 		return proto.Response{}, errors.Join(err, b.cleanup(path, network, record))
 	}
@@ -241,7 +245,7 @@ func (b *pluginBroker) checkBridge(name, id string) error {
 func (b *pluginBroker) cleanup(path, network string, record pluginAttachment) error {
 	switch record.Phase {
 	case phasePinning, phaseDetached:
-		return b.remove(path)
+		return b.remove(path, record)
 	case phaseSettingUp, phaseAttached, phaseDetaching:
 	default:
 		return fmt.Errorf("unknown plugin attachment phase %q", record.Phase)
@@ -290,15 +294,21 @@ func (b *pluginBroker) finish(path string, record pluginAttachment) error {
 	if err := writePluginAttachment(path, record); err != nil {
 		return err
 	}
-	return b.remove(path)
+	return b.remove(path, record)
 }
 
-func (b *pluginBroker) remove(path string) error {
+func (b *pluginBroker) remove(path string, record pluginAttachment) error {
 	if err := b.namespaces.unpin(path + ".ns"); err != nil {
 		return err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	b.ownerMu.Lock()
+	defer b.ownerMu.Unlock()
+	delete(b.owned[record.OwnerUID], record.Options.ContainerID)
+	if len(b.owned[record.OwnerUID]) == 0 {
+		delete(b.owned, record.OwnerUID)
 	}
 	return nil
 }
@@ -343,4 +353,26 @@ func writePluginAttachment(path string, record pluginAttachment) error {
 		return err
 	}
 	return os.Rename(f.Name(), path)
+}
+
+// Keep the socket open to former grantees only while they own attachments.
+func (b *pluginBroker) track(record pluginAttachment) {
+	b.ownerMu.Lock()
+	defer b.ownerMu.Unlock()
+	if b.owned == nil {
+		b.owned = make(map[int]map[string]bool)
+	}
+	if b.owned[record.OwnerUID] == nil {
+		b.owned[record.OwnerUID] = make(map[string]bool)
+	}
+	b.owned[record.OwnerUID][record.Options.ContainerID] = true
+}
+
+func (b *pluginBroker) owns(uid int, id string) bool {
+	b.ownerMu.Lock()
+	defer b.ownerMu.Unlock()
+	if id == "" {
+		return len(b.owned[uid]) != 0
+	}
+	return b.owned[uid][id]
 }

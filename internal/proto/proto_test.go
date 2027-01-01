@@ -50,6 +50,25 @@ func TestRequestRoundTripNoFD(t *testing.T) {
 	}
 }
 
+func TestEarlyRejection(t *testing.T) {
+	for _, reply := range []Response{{Error: "uid not allowed"}, {OK: true}} {
+		client, server := socketPair(t)
+		defer client.Close()
+		if err := WriteResponse(server, reply); err != nil {
+			t.Fatal(err)
+		}
+		server.Close()
+		got, err := exchange(client, Request{}, -1)
+		if reply.OK {
+			if err == nil || got.OK {
+				t.Fatal("accepted success for an unsent request")
+			}
+		} else if err != nil || got != reply {
+			t.Fatalf("got %+v, %v, want %+v", got, err, reply)
+		}
+	}
+}
+
 func TestResponseRoundTrip(t *testing.T) {
 	a, b := socketPair(t)
 	defer a.Close()

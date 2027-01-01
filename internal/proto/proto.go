@@ -8,9 +8,11 @@ package proto
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	"go.podman.io/common/libnetwork/types"
 	"golang.org/x/sys/unix"
@@ -41,7 +43,17 @@ func RoundTrip(socket string, req Request, fd int) (Response, error) {
 		return Response{}, err
 	}
 	defer c.Close()
+	return exchange(c, req, fd)
+}
+
+func exchange(c *net.UnixConn, req Request, fd int) (Response, error) {
 	if err := WriteRequest(c, req, fd); err != nil {
+		// The broker can reject the peer UID before reading the request.
+		if errors.Is(err, unix.EPIPE) && c.SetReadDeadline(time.Now().Add(time.Second)) == nil {
+			if reply, readErr := ReadResponse(c); readErr == nil && !reply.OK && reply.Error != "" {
+				return reply, nil
+			}
+		}
 		return Response{}, err
 	}
 	return ReadResponse(c)

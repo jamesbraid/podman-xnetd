@@ -1,22 +1,9 @@
-name: ci
+name: harness
 on: [push, pull_request]
 permissions: { contents: read }
 jobs:
-  unit:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - run: go mod tidy -diff
-      - run: go vet ./...
-      - run: go test ./... -race -count=1
   # GitHub-only: this boots a privileged container with the host cgroup tree.
-  # The forge's trusted runner has no docker socket by design, and the tier
-  # that does is the untrusted one, which is the wrong place to grant
-  # privileged containers for a routine pull-request check.
   harness:
-    needs: unit
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     steps:

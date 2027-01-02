@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export GOMODCACHE=/opt/gomod GOPATH=/tmp/gopath GOCACHE=/tmp/gocache
+export GOPROXY=off GOSUMDB=off
+export GOMAXPROCS="${CI_CPUS:-2}"
+mkdir -p "$GOPATH" "$GOCACHE"
+
+go mod tidy -diff
+go vet ./...
+go test ./... -race -count=1
